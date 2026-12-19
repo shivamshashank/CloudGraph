@@ -1,8 +1,6 @@
 """Adapter for ingesting logs into Neo4j from Loki."""
 
-import uuid
-
-from app.adapters._common import get_arg
+from app.adapters._common import get_arg, stable_id
 from app.database.neo4j_client import neo4j_client
 
 
@@ -21,24 +19,24 @@ def ingest_loki_log(*args, **kwargs):
     query = """
     MERGE (pod:Pod {id: $pod_id})
     ON CREATE SET pod.name = $pod_name
-    CREATE (log:Log {
-        id: $log_uuid,
-        message: $msg,
-        level: $lvl,
-        timestamp: $time_val,
-        containerName: $container
-    })
-    CREATE (pod)-[:GENERATES]->(log)
+    MERGE (log:Log {id: $log_uuid})
+    SET log.message = $msg,
+        log.level = $lvl,
+        log.timestamp = $time_val,
+        log.containerName = $container
+    MERGE (pod)-[:GENERATES]->(log)
     RETURN log.id as log_id
     """
-    log_id = str(uuid.uuid4())
+    log_level = level.upper() if level else "INFO"
+    log_timestamp = int(timestamp) if timestamp else 0
+    log_id = stable_id(pod_id, container_name, log_timestamp, message, log_level)
     params = {
         "pod_id": pod_id,
         "pod_name": pod_name,
         "log_uuid": log_id,
         "msg": message,
-        "lvl": level.upper() if level else "INFO",
-        "time_val": int(timestamp) if timestamp else 0,
+        "lvl": log_level,
+        "time_val": log_timestamp,
         "container": container_name,
     }
     return neo4j_client.execute_query(query, params)

@@ -1,8 +1,8 @@
 """Adapter for ingesting metrics into Neo4j from Prometheus."""
 
-import uuid
+import json
 
-from app.adapters._common import get_arg
+from app.adapters._common import get_arg, stable_id
 from app.database.neo4j_client import neo4j_client
 
 
@@ -21,25 +21,28 @@ def ingest_prometheus_metric(*args, **kwargs):
     query = """
     MERGE (p:Pod {id: $pod_id})
     ON CREATE SET p.name = $pod_name
-    CREATE (m:Metric {
-        id: $metric_id,
-        name: $metric_name,
-        value: $value,
-        timestamp: $timestamp,
-        labels: $labels
-    })
-    CREATE (p)-[:GENERATES]->(m)
+    MERGE (m:Metric {id: $metric_id})
+    SET m.name = $metric_name,
+        m.value = $value,
+        m.timestamp = $timestamp,
+        m.labels = $labels
+    MERGE (p)-[:GENERATES]->(m)
     RETURN m.id as metric_id
     """
-    # Generate unique metric point hash
-    metric_id = str(uuid.uuid4())
+    labels_json = json.dumps(labels or {}, sort_keys=True, separators=(",", ":"))
+    metric_value = float(value) if value is not None else 0.0
+    metric_timestamp = int(timestamp) if timestamp else 0
+    # Identical retries update the same sample; different samples remain distinct.
+    metric_id = stable_id(
+        pod_id, metric_name, metric_timestamp, labels_json, metric_value
+    )
     params = {
         "pod_id": pod_id,
         "pod_name": pod_name,
         "metric_id": metric_id,
         "metric_name": metric_name,
-        "value": float(value) if value is not None else 0.0,
-        "timestamp": int(timestamp) if timestamp else 0,
-        "labels": str(labels),
+        "value": metric_value,
+        "timestamp": metric_timestamp,
+        "labels": labels_json,
     }
     return neo4j_client.execute_query(query, params)

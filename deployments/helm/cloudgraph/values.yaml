@@ -146,31 +146,46 @@ otelCollector:
         timeout: 10s
       memory_limiter:
         check_interval: 1s
-        limit_mib: 768
+        limit_mib: 192
+      k8sattributes:
+        auth_type: serviceAccount
+        passthrough: false
+        extract:
+          metadata:
+            - k8s.namespace.name
+            - k8s.pod.name
+            - k8s.pod.uid
+            - k8s.deployment.name
     exporters:
       prometheus:
         endpoint: 0.0.0.0:8889
       logging:
         loglevel: debug
       otlphttp/cloudgraph-traces:
-        endpoint: http://cloudgraph-api:8080/api/v1/telemetry/traces
+        endpoint: http://cloudgraph-api:8080
+        encoding: json
+        compression: none
       otlphttp/cloudgraph-metrics:
-        endpoint: http://cloudgraph-api:8080/api/v1/telemetry/metrics
+        endpoint: http://cloudgraph-api:8080
+        encoding: json
+        compression: none
       otlphttp/cloudgraph-logs:
-        endpoint: http://cloudgraph-api:8080/api/v1/telemetry/logs
+        endpoint: http://cloudgraph-api:8080
+        encoding: json
+        compression: none
     service:
       pipelines:
         metrics:
           receivers: [otlp, prometheus]
-          processors: [memory_limiter, batch]
+          processors: [memory_limiter, k8sattributes, batch]
           exporters: [prometheus, logging, otlphttp/cloudgraph-metrics]
         logs:
           receivers: [otlp]
-          processors: [memory_limiter, batch]
+          processors: [memory_limiter, k8sattributes, batch]
           exporters: [logging, otlphttp/cloudgraph-logs]
         traces:
           receivers: [otlp]
-          processors: [memory_limiter, batch]
+          processors: [memory_limiter, k8sattributes, batch]
           exporters: [logging, otlphttp/cloudgraph-traces]
 
 neo4j:

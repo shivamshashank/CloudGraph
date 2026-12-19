@@ -1,9 +1,9 @@
 """Adapter for discovering Kubernetes cluster topology and syncing it with Neo4j."""
 
 import logging
-import random
+import hashlib
+from datetime import datetime
 import time
-import uuid
 
 from kubernetes import client, config
 from kubernetes.config.config_exception import ConfigException
@@ -13,6 +13,7 @@ from app.adapters.graph_constructor import (
     build_service_dependency_map,
     run_entity_linking,
 )
+from app.dependencies import semantic_store
 from app.database.neo4j_client import neo4j_client
 
 logger = logging.getLogger(__name__)
@@ -170,9 +171,78 @@ def _discover_services(v1, namespace) -> list:
     return services_discovered
 
 
+def _parse_pod_log_line(line: str) -> tuple[str, str, int]:
+    """Extract message, severity, and source timestamp from one kube log line."""
+    line_str = line.strip()
+    timestamp = int(time.time())
+    message = line_str
+    timestamp_text, separator, remainder = line_str.partition(" ")
+    if separator:
+        try:
+            timestamp = int(
+                datetime.fromisoformat(
+                    timestamp_text.replace("Z", "+00:00")
+                ).timestamp()
+            )
+            message = remainder
+        except ValueError:
+            pass
+
+    message_lower = message.lower()
+    if any(word in message_lower for word in ("error", "fail", "exception")):
+        level = "ERROR"
+    elif "warn" in message_lower:
+        level = "WARN"
+    else:
+        level = "INFO"
+    return message, level, timestamp
+
+
+def _store_pod_log(pod_uid: str, pod_name: str, container_name: str, line: str):
+    """Idempotently persist a Kubernetes log line and index it for retrieval."""
+    message, level, timestamp = _parse_pod_log_line(line)
+    log_id = hashlib.sha256(
+        f"{pod_uid}\0{container_name}\0{line.strip()}".encode()
+    ).hexdigest()
+    query = """
+    MERGE (p:Pod {id: $pod_uid})
+    MERGE (l:Log {id: $log_id})
+    SET l.message = $message,
+        l.level = $level,
+        l.timestamp = $timestamp,
+        l.containerName = $container_name
+    MERGE (p)-[:GENERATES]->(l)
+    RETURN l.id as log_id
+    """
+    written = neo4j_client.execute_query(
+        query,
+        {
+            "pod_uid": pod_uid,
+            "log_id": log_id,
+            "message": message,
+            "level": level,
+            "timestamp": timestamp,
+            "container_name": container_name,
+        },
+    )
+    if written:
+        semantic_store.index_document(
+            written[0]["log_id"],
+            message,
+            {
+                "type": "log",
+                "label": "Log",
+                "name": pod_name,
+                "pod_name": pod_name,
+                "level": level,
+                "container_name": container_name,
+                "timestamp": timestamp,
+            },
+        )
+
+
 def _ingest_pod_logs(v1, pod, ns, status):
     pod_name = pod.metadata.name
-    pod_uid = pod.metadata.uid
     try:
         if pod.spec and pod.spec.containers and status == "Running":
             container_name = pod.spec.containers[0].name
@@ -181,43 +251,11 @@ def _ingest_pod_logs(v1, pod, ns, status):
                 namespace=ns,
                 container=container_name,
                 tail_lines=30,
+                timestamps=True,
             )
             for line in logs.splitlines():
-                line_str = line.strip()
-                if line_str:
-                    level = "INFO"
-                    lower_line = line_str.lower()
-                    if (
-                        "error" in lower_line
-                        or "fail" in lower_line
-                        or "exception" in lower_line
-                    ):
-                        level = "ERROR"
-                    elif "warn" in lower_line:
-                        level = "WARN"
-
-                    log_query = """
-                    MERGE (p:Pod {id: $pod_uid})
-                    CREATE (l:Log {
-                        id: $log_id,
-                        message: $message,
-                        level: $level,
-                        timestamp: $timestamp,
-                        containerName: $container_name
-                    })
-                    CREATE (p)-[:GENERATES]->(l)
-                    """
-                    neo4j_client.execute_query(
-                        log_query,
-                        {
-                            "pod_uid": pod_uid,
-                            "log_id": str(uuid.uuid4()),
-                            "message": line_str,
-                            "level": level,
-                            "timestamp": int(time.time()),
-                            "container_name": container_name,
-                        },
-                    )
+                if line.strip():
+                    _store_pod_log(pod.metadata.uid, pod_name, container_name, line)
     except K8S_ERRORS as log_ex:
         # A 403 means the ServiceAccount lacks pods/log, which silently empties
         # the log corpus. Invisible at debug for months, so it is warned.
@@ -231,60 +269,6 @@ def _ingest_pod_logs(v1, pod, ns, status):
             )
         else:
             logger.debug("Could not read logs for pod %s: %s", pod_name, log_ex)
-
-
-def _simulate_pod_metrics(pod, status):
-    pod_name = pod.metadata.name
-    pod_uid = pod.metadata.uid
-    try:
-        if status == "Running":
-            # CPU metric
-            cpu_query = """
-            MERGE (p:Pod {id: $pod_uid})
-            CREATE (m:Metric {
-                id: $metric_id,
-                name: "pod_cpu_utilization_ratio",
-                value: $value,
-                timestamp: $timestamp,
-                labels: $labels
-            })
-            CREATE (p)-[:GENERATES]->(m)
-            """
-            neo4j_client.execute_query(
-                cpu_query,
-                {
-                    "pod_uid": pod_uid,
-                    "metric_id": str(uuid.uuid4()),
-                    "value": float(random.uniform(5.0, 65.0)),
-                    "timestamp": int(time.time()),
-                    "labels": str({"unit": "%"}),
-                },
-            )
-
-            # Memory metric
-            mem_query = """
-            MERGE (p:Pod {id: $pod_uid})
-            CREATE (m:Metric {
-                id: $metric_id,
-                name: "pod_memory_utilization_ratio",
-                value: $value,
-                timestamp: $timestamp,
-                labels: $labels
-            })
-            CREATE (p)-[:GENERATES]->(m)
-            """
-            neo4j_client.execute_query(
-                mem_query,
-                {
-                    "pod_uid": pod_uid,
-                    "metric_id": str(uuid.uuid4()),
-                    "value": float(random.uniform(25.0, 75.0)),
-                    "timestamp": int(time.time()),
-                    "labels": str({"unit": "%"}),
-                },
-            )
-    except K8S_ERRORS as metric_ex:
-        logger.debug("Could not simulate metrics for pod %s: %s", pod_name, metric_ex)
 
 
 def _get_pod_env_vars(pod) -> list:
@@ -395,15 +379,13 @@ def _discover_pods(v1, namespace) -> list:
             pods_discovered.append(pod_name)
 
             _ingest_pod_logs(v1, pod, ns, status)
-            _simulate_pod_metrics(pod, status)
     except K8S_ERRORS as e:
         logger.error("Failed to run cluster discovery: %s", e)
     return pods_discovered
 
 
 def discover_cluster_topology(namespace="cloudgraph-system"):
-    """Scrapes Kubernetes cluster metadata, maps resources to Neo4j,
-    ingests pod logs, simulates pod metrics, and triggers entity linking."""
+    """Scrape Kubernetes metadata and pod logs, map them to Neo4j, and link entities."""
     apis = get_k8s_client()
     if not apis:
         return {"status": "skipped", "reason": "Kubernetes client not initialized"}

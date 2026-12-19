@@ -20,11 +20,12 @@ def ingest_tempo_trace(*args, **kwargs):
     duration = _get_arg(6, "duration", 0.0)
     timestamp = _get_arg(7, "timestamp", 0)
     status = _get_arg(8, "status")
+    namespace = _get_arg(9, "namespace", "default")
 
     query = """
     MERGE (p:Pod {id: $pod_id})
     MERGE (s:Service {name: $service_name})
-    SET s.name = $service_name
+    SET s.namespace = $namespace
     MERGE (t:Trace {id: $trace_id})
     SET t.spanId = $span_id,
         t.parentSpanId = $parent_span_id,
@@ -36,8 +37,9 @@ def ingest_tempo_trace(*args, **kwargs):
     MERGE (p)-[:HAS_TRACE]->(t)
     MERGE (p)-[:BELONGS_TO]->(s)
 
-    MERGE (ts:TraceSpan {id: $span_id})
-    SET ts.traceId = $trace_id,
+    MERGE (ts:TraceSpan {id: $span_key})
+    SET ts.spanId = $span_id,
+        ts.traceId = $trace_id,
         ts.parentSpanId = $parent_span_id,
         ts.serviceName = $service_name,
         ts.durationMs = $duration,
@@ -46,12 +48,17 @@ def ingest_tempo_trace(*args, **kwargs):
         ts.podName = $pod_name
     MERGE (p)-[:HAS_SPAN]->(ts)
 
-    WITH ts
-    WHERE ts.parentSpanId IS NOT NULL AND ts.parentSpanId <> ""
-    MERGE (parent:TraceSpan {id: ts.parentSpanId})
-    MERGE (parent)-[:CALLS]->(ts)
+    FOREACH (_ IN CASE
+        WHEN ts.parentSpanId IS NOT NULL AND ts.parentSpanId <> "" THEN [1]
+        ELSE []
+    END |
+        MERGE (parent:TraceSpan {id: $parent_span_key})
+        ON CREATE SET parent.spanId = ts.parentSpanId,
+                      parent.traceId = ts.traceId
+        MERGE (parent)-[:CALLS]->(ts)
+    )
 
-    RETURN t.id as trace_id
+    RETURN t.id as trace_id, ts.id as trace_span_id
     """
     params = {
         "pod_id": pod_id,
@@ -59,12 +66,12 @@ def ingest_tempo_trace(*args, **kwargs):
         "span_id": span_id,
         "parent_span_id": parent_span_id,
         "service_name": service_name,
+        "namespace": namespace,
+        "span_key": f"{trace_id}:{span_id}",
+        "parent_span_key": (f"{trace_id}:{parent_span_id}" if parent_span_id else ""),
         "duration": float(duration) if duration is not None else 0.0,
         "timestamp": int(timestamp) if timestamp else 0,
         "status": status,
         "pod_name": pod_name,
     }
-    try:
-        return neo4j_client.execute_query(query, params)
-    except (RuntimeError, ConnectionError, OSError):
-        return []
+    return neo4j_client.execute_query(query, params)

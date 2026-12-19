@@ -25,6 +25,9 @@ QDRANT_ERRORS = (
 )
 
 
+# One additional attribute caches collections after lazy startup recovery, so
+# high-volume telemetry does not issue a collection-exists request per point.
+# pylint: disable=too-many-instance-attributes
 class QdrantClientWrapper:
     """Lazy, offline-safe access to the CloudGraph Qdrant instance."""
 
@@ -51,6 +54,7 @@ class QdrantClientWrapper:
             self.collection_names = self.collection_names + (self.eval_collection_name,)
         self._client_factory = client_factory
         self.client: QdrantClient | None = None
+        self._known_collections: set[str] = set()
 
     def connect(self) -> bool:
         """Connect to Qdrant, returning False instead of raising offline errors."""
@@ -95,15 +99,7 @@ class QdrantClientWrapper:
 
         try:
             for collection_name in self.collection_names:
-                if not self.client.collection_exists(collection_name):
-                    self.client.create_collection(
-                        collection_name=collection_name,
-                        vectors_config=VectorParams(
-                            size=self.vector_size,
-                            distance=Distance.COSINE,
-                        ),
-                    )
-                    logger.info("Created Qdrant collection %s", collection_name)
+                self._ensure_collection(collection_name)
             return True
         except QDRANT_ERRORS as exc:
             logger.warning(
@@ -113,6 +109,21 @@ class QdrantClientWrapper:
             )
             self.client = None
             return False
+
+    def _ensure_collection(self, collection_name: str) -> None:
+        """Create one collection on demand after Qdrant becomes reachable."""
+        if collection_name in self._known_collections:
+            return
+        if not self.client.collection_exists(collection_name):
+            self.client.create_collection(
+                collection_name=collection_name,
+                vectors_config=VectorParams(
+                    size=self.vector_size,
+                    distance=Distance.COSINE,
+                ),
+            )
+            logger.info("Created Qdrant collection %s", collection_name)
+        self._known_collections.add(collection_name)
 
     def search(
         self,
@@ -127,6 +138,7 @@ class QdrantClientWrapper:
             return []
 
         try:
+            self._ensure_collection(collection_name)
             response = self.client.query_points(
                 collection_name=collection_name,
                 query=list(query_vector),
@@ -136,6 +148,7 @@ class QdrantClientWrapper:
             return list(response.points)
         except QDRANT_ERRORS as exc:
             logger.warning("Qdrant search failed; returning no vector results: %s", exc)
+            self._known_collections.discard(collection_name)
             self.client = None
             return []
 
@@ -151,6 +164,7 @@ class QdrantClientWrapper:
         if not self.connect():
             return False
         try:
+            self._ensure_collection(collection_name)
             point_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"cloudgraph:{doc_id}"))
             self.client.upsert(
                 collection_name=collection_name,
@@ -162,6 +176,7 @@ class QdrantClientWrapper:
             logger.warning(
                 "Qdrant upsert failed; evidence remains in file fallback: %s", exc
             )
+            self._known_collections.discard(collection_name)
             self.client = None
             return False
 
