@@ -28,7 +28,4 @@ def ingest_chaos_experiment(payload: dict) -> list:
         "status": payload["status"],
         "timestamp": int(payload["timestamp"]),
     }
-    try:
-        return neo4j_client.execute_query(query, params)
-    except (RuntimeError, ConnectionError, OSError):
-        return []
+    return neo4j_client.execute_query(query, params)

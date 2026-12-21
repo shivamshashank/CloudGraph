@@ -36,6 +36,7 @@ from app.schemas import (
     GraphRAGSearchPayload,
 )
 from app.routers.telemetry import router as telemetry_router
+from app.routers.otlp import router as otlp_router
 from app.routers.webhooks import router as webhooks_router
 from app.routers.benchmark import router as benchmark_router
 from app.routers.incidents import router as incidents_router
@@ -84,6 +85,7 @@ app.add_middleware(
 )
 
 app.include_router(telemetry_router)
+app.include_router(otlp_router)
 app.include_router(webhooks_router)
 app.include_router(benchmark_router)
 app.include_router(incidents_router)
