@@ -31,7 +31,9 @@ def post_metric(payload: MetricPayload):
             payload.timestamp,
             payload.labels,
         )
-        metric_id = result[0]["metric_id"] if result else "metric-fallback"
+        if not result or not result[0].get("metric_id"):
+            raise RuntimeError("Neo4j did not confirm metric persistence")
+        metric_id = result[0]["metric_id"]
         semantic_store.index_document(
             metric_id,
             (
@@ -64,7 +66,9 @@ def post_log(payload: LogPayload):
             payload.timestamp,
             payload.container_name,
         )
-        log_id = result[0]["log_id"] if result else "log-fallback"
+        if not result or not result[0].get("log_id"):
+            raise RuntimeError("Neo4j did not confirm log persistence")
+        log_id = result[0]["log_id"]
         semantic_store.index_document(
             log_id,
             payload.message,
@@ -97,10 +101,14 @@ def post_trace(payload: TracePayload):
             payload.duration,
             payload.timestamp,
             payload.status,
+            payload.namespace,
         )
-        trace_id = result[0]["trace_id"] if result else "trace-fallback"
+        if not result or not result[0].get("trace_span_id"):
+            raise RuntimeError("Neo4j did not confirm trace span persistence")
+        trace_id = result[0]["trace_id"]
+        trace_span_id = result[0]["trace_span_id"]
         semantic_store.index_document(
-            trace_id,
+            trace_span_id,
             (
                 f"Trace span {payload.span_id} from trace {payload.trace_id} "
                 f"service {payload.service_name} duration {payload.duration}ms "
@@ -123,6 +131,7 @@ def post_trace(payload: TracePayload):
         return {
             "status": "success",
             "trace_id": trace_id,
+            "trace_span_id": trace_span_id,
             "relationships_created": relationships_created,
         }
     except Exception as e:
@@ -134,7 +143,9 @@ def post_security_event(payload: SecurityEventPayload):
     """Ingest Falco security event, save to Neo4j and index in Qdrant."""
     try:
         result = ingest_security_event(payload.model_dump())
-        event_id = result[0]["event_id"] if result else "security-event-fallback"
+        if not result or not result[0].get("event_id"):
+            raise RuntimeError("Neo4j did not confirm security event persistence")
+        event_id = result[0]["event_id"]
         semantic_store.index_document(
             event_id,
             (
@@ -161,9 +172,9 @@ def post_chaos_experiment(payload: ChaosExperimentPayload):
     """Ingest chaos experiment event, save to Neo4j and index in Qdrant."""
     try:
         result = ingest_chaos_experiment(payload.model_dump())
-        experiment_id = (
-            result[0]["experiment_id"] if result else "chaos-experiment-fallback"
-        )
+        if not result or not result[0].get("experiment_id"):
+            raise RuntimeError("Neo4j did not confirm chaos event persistence")
+        experiment_id = result[0]["experiment_id"]
         semantic_store.index_document(
             experiment_id,
             (

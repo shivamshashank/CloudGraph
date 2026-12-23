@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 from neo4j.exceptions import Neo4jError, ServiceUnavailable
 
 from app.adapters.k8s_discovery import _resolve_pod_status
+from app.adapters import k8s_discovery
+from app.routers import telemetry
 from app.main import app
 from app.database.neo4j_client import neo4j_client
 from app.dependencies import semantic_store
@@ -26,7 +28,9 @@ def test_tempo_trace_span_ingestion(monkeypatch):
     """Test trace spans and TraceSpan call tree logic ingestion."""
     # Mock Neo4j execute_query if database is unreachable
     if not is_db_reachable():
-        mock_records = [{"trace_id": "test-trace-123"}]
+        mock_records = [
+            {"trace_id": "trace-123", "trace_span_id": "trace-123:span-abc"}
+        ]
         mock_execute = MagicMock(return_value=mock_records)
         monkeypatch.setattr(neo4j_client, "execute_query", mock_execute)
 
@@ -49,6 +53,75 @@ def test_tempo_trace_span_ingestion(monkeypatch):
     assert response.status_code == 200
     assert response.json()["status"] == "success"
     assert mock_index.called
+    assert response.json()["trace_span_id"] == "trace-123:span-abc"
+
+
+def test_trace_endpoint_does_not_report_empty_neo4j_write_as_success(monkeypatch):
+    """An empty Neo4j response must not become a fake successful trace."""
+    monkeypatch.setattr(telemetry, "ingest_tempo_trace", lambda *_args: [])
+    mock_index = MagicMock()
+    monkeypatch.setattr(semantic_store, "index_document", mock_index)
+    payload = {
+        "pod_id": "pod-123",
+        "pod_name": "auth-service-pod",
+        "span_id": "span-abc",
+        "trace_id": "trace-123",
+        "parent_span_id": "",
+        "service_name": "auth-service",
+        "duration": 12.5,
+        "timestamp": 1751302800,
+        "status": "success",
+    }
+
+    response = client.post("/api/v1/telemetry/traces", json=payload)
+
+    assert response.status_code == 500
+    assert "did not confirm trace span persistence" in response.json()["detail"]
+    mock_index.assert_not_called()
+
+
+def test_kubernetes_log_replay_is_deduplicated_and_keeps_source_timestamp(
+    monkeypatch,
+):
+    """Repeated discovery should preserve source time and stable IDs."""
+    writes = []
+    monkeypatch.setattr(
+        neo4j_client,
+        "execute_query",
+        lambda query, params: writes.append((query, params))
+        or [{"log_id": params["log_id"]}],
+    )
+    index_calls = []
+    monkeypatch.setattr(
+        semantic_store,
+        "index_document",
+        lambda *args: index_calls.append(args),
+    )
+    pod = SimpleNamespace(
+        metadata=SimpleNamespace(name="api-0", uid="pod-uid"),
+        spec=SimpleNamespace(containers=[SimpleNamespace(name="api")]),
+    )
+    v1 = SimpleNamespace(
+        read_namespaced_pod_log=MagicMock(
+            return_value="2026-12-13T10:11:12Z ERROR connection reset"
+        )
+    )
+
+    # This test deliberately exercises the adapter's lower-level ingestion seam.
+    # pylint: disable=protected-access
+    k8s_discovery._ingest_pod_logs(v1, pod, "default", "Running")
+    k8s_discovery._ingest_pod_logs(v1, pod, "default", "Running")
+
+    assert len(writes) == 2
+    assert writes[0][1]["log_id"] == writes[1][1]["log_id"]
+    assert writes[0][1]["timestamp"] == 1797156672
+    assert writes[0][1]["message"] == "ERROR connection reset"
+    assert "MERGE (l:Log {id: $log_id})" in writes[0][0]
+    assert "CREATE (l:Log" not in writes[0][0]
+    assert [call[0] for call in index_calls] == [
+        writes[0][1]["log_id"],
+        writes[1][1]["log_id"],
+    ]
 
 
 def test_security_event_ingestion(monkeypatch):

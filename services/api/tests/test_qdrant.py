@@ -128,6 +128,28 @@ def test_upsert_uses_stable_qdrant_point_id():
     assert fake.upserted[1]["points"][0].id == first_id
 
 
+def test_upsert_creates_collection_if_qdrant_was_unavailable_at_startup():
+    """A delayed Qdrant start must not strand ingestion in fallback forever."""
+    fake = FakeQdrantClient()
+    client = QdrantClientWrapper(client_factory=lambda **_kwargs: fake)
+
+    assert client.upsert("log-1", [0.1] * 384, {"type": "log"}) is True
+    assert [name for name, _ in fake.created] == ["evidence"]
+    assert len(fake.upserted) == 1
+
+
+def test_strict_search_does_not_create_a_missing_collection():
+    """An evaluation search must fail on a missing collection, not hide it."""
+    fake = FakeQdrantClient()
+    client = QdrantClientWrapper(client_factory=lambda **_kwargs: fake)
+
+    client.search([0.1] * 384, raise_on_error=True)
+    assert not fake.created
+
+    client.search([0.1] * 384)
+    assert [name for name, _ in fake.created] == ["evidence"]
+
+
 def test_qdrant_local_mode_collection_upsert_and_search():
     """Verify correct integration of Wrapper against an in-memory instance."""
     local = QdrantClient(":memory:")

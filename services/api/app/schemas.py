@@ -207,6 +207,7 @@ class TracePayload(BaseModel):
     trace_id: str
     parent_span_id: str
     service_name: str
+    namespace: str = "default"
     duration: float
     timestamp: int
     status: str

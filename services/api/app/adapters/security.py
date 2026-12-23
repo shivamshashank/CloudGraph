@@ -39,7 +39,4 @@ def ingest_security_event(payload: dict) -> list:
         "timestamp": int(payload["timestamp"]),
         "service_account": payload.get("service_account", "default"),
     }
-    try:
-        return neo4j_client.execute_query(query, params)
-    except (RuntimeError, ConnectionError, OSError):
-        return []
+    return neo4j_client.execute_query(query, params)

@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 from neo4j.exceptions import Neo4jError, ServiceUnavailable
 
 from app import main
-from app.adapters import k8s_discovery
 from app.adapters.tempo import ingest_tempo_trace
 from app.database.neo4j_client import neo4j_client
 from app.main import app
@@ -166,10 +165,15 @@ def test_investigation_trigger_returns_structured_analysis(monkeypatch):
 
     monkeypatch.setattr(neo4j_client, "execute_query", _fake_execute_query)
     monkeypatch.setattr(
-        k8s_discovery,
+        main,
         "discover_cluster_topology",
         lambda namespace=None: {"status": "success"},
     )
+
+    def _offline_orchestrator(*_args, **_kwargs):
+        raise requests.ConnectionError("orchestrator is not part of this test")
+
+    monkeypatch.setattr(main.requests, "post", _offline_orchestrator)
 
     response = client.post(
         "/api/v1/investigations/trigger", json={"namespace": "cloudgraph-system"}
@@ -295,10 +299,15 @@ def test_investigation_trigger_uses_retrieval_context_when_available(monkeypatch
 
     monkeypatch.setattr(neo4j_client, "execute_query", _fake_execute_query)
     monkeypatch.setattr(
-        k8s_discovery,
+        main,
         "discover_cluster_topology",
         lambda namespace=None: {"status": "success"},
     )
+
+    def _offline_orchestrator(*_args, **_kwargs):
+        raise requests.ConnectionError("orchestrator is not part of this test")
+
+    monkeypatch.setattr(main.requests, "post", _offline_orchestrator)
     monkeypatch.setattr(
         main,
         "graphrag_search",
@@ -374,7 +383,7 @@ def test_investigation_trigger_with_multi_agent_consensus(monkeypatch):
 
     monkeypatch.setattr(neo4j_client, "execute_query", _fake_execute_query)
     monkeypatch.setattr(
-        k8s_discovery,
+        main,
         "discover_cluster_topology",
         lambda namespace=None: {"status": "success"},
     )
