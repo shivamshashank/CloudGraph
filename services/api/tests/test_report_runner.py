@@ -2,6 +2,7 @@
 comparison across all three context conditions (none/raw/hybrid), plus the
 neuro-symbolic retrieval detail export, behind `cloudgraph report`."""
 
+import contextlib
 import types
 
 import pytest
@@ -107,7 +108,9 @@ def no_real_io(monkeypatch):
     )
     # Vector-store isolation is enforced against a live Qdrant; these tests
     # are about report_runner's orchestration and must not require one.
-    monkeypatch.setattr(report_runner, "purge_semantic_store", lambda: 0)
+    monkeypatch.setattr(
+        report_runner, "evaluation_store", lambda: contextlib.nullcontext(0)
+    )
     monkeypatch.setattr(
         report_runner, "assert_semantic_store_isolated", lambda _id: None
     )

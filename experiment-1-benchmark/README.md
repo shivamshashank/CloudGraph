@@ -5,7 +5,9 @@
 [Archived dataset](https://zenodo.org/records/22142635)
 
 Eighteen RCAEval RE2 scenarios × three context conditions = **54 runs, 1,950
-claims, zero fallbacks**. Run against a local OrbStack Kubernetes deployment.
+claims**. Claim extraction fell back to sentence splitting in 2 runs
+(`rcaeval-02`/`hybrid` after a 60 s timeout, and `rcaeval-08`/`raw`). Run against
+a local OrbStack Kubernetes deployment.
 
 A complete **3 × 6 factorial**: three systems × six fault families, one scenario
 per cell, every cell filled. Each fault family appears three times and each
@@ -22,10 +24,17 @@ system six times, so neither is confounded with the other.
 > from here. See the limitations in
 > [`results/EXPERIMENT_FINAL_RESULTS.md`](results/EXPERIMENT_FINAL_RESULTS.md).
 >
-> **No infrastructure data is involved.** Every scenario's telemetry is seeded
-> from the RCAEval RE2 file and torn down after the run; retrieval is scoped by
-> `scenario_id` on both Neo4j and Qdrant, and each log prints the store census
-> before and after seeding. **No host-cluster data reaches any prompt.**
+> **Isolation was weaker than first reported.** Retrieval for the prompts was
+> filtered by `scenario_id`. The isolation check was not effective: it inspected
+> `evidence_eval`, which was empty, while scenarios were written to `evidence`,
+> which already held 1,103 to 3,806 other points. GPCS's graph
+> traversal had no scenario filter, so evidence from outside the scenario cannot
+> be ruled out in the GPCS scores.
+>
+> **An earlier, larger study exists.** A 36-scenario evaluation (3,685 claims) is
+> on the branch `research/corrected-36-scenario-evaluation`. It also found
+> no benefit from graph retrieval: hybrid and vector retrieval scored the same.
+> The 18 scenarios here were run afterwards and should be read alongside it.
 >
 > **No manual labelling.** Correctness verdicts come from the deterministic
 > Python labeller run during each scenario, and `claims.csv` is rebuilt from the
@@ -189,9 +198,15 @@ fails if the vector store holds any foreign scenario. Parallel runs break both.
 Two properties of the pipeline that produced these logs, both of which affect how
 the results should be read:
 
-- **GPCS's semantic term is a constant.** Evidence reaches GPCS through graph
-  traversal, which assigns a fixed score (`0.75` within two hops, `0.6` beyond)
-  rather than a measured similarity. Trust is therefore determined by graph
+- **GPCS's semantic term is a constant, because of a bug.** GPCS is meant to use
+  both hybrid search and graph traversal. `scripts/trace_scenario.py`, which made
+  these runs, passed it the search module instead of the search function. Every
+  search failed and the error was hidden, so only graph traversal supplied
+  evidence, at a fixed score (`0.75` within two hops, `0.6` beyond). The script is
+  now fixed. Rescoring the same 1,950 claims with search working (December 2026,
+  no new LLM calls) supports 408 claims instead of 404. It accepts 6 of the 36
+  claims labelled correct and 9 of the 57 labelled wrong (5 and 5 as published),
+  so the bug does not explain the weak result. In the published runs, trust is therefore determined by graph
   reachability, and takes eight distinct values across the 1,950 claims, 79.3% of
   them exactly `0.000`.
 - **Retrieval isolation is enforced at query time.** A `scenario_id` filter on

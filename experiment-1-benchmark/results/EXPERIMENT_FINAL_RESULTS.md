@@ -1,7 +1,7 @@
 # Experiment 1 — RCAEval Evaluation
 
 Eighteen RCAEval RE2 scenarios × three context conditions = **54 runs, 1,950
-claims, zero fallbacks**. A complete 3×6 factorial: three systems × six fault
+claims**, with 2 claim-extraction fallbacks. A complete 3×6 factorial: three systems × six fault
 families, one scenario per cell, every cell filled.
 
 > **One sample per cell.** **No inferential statistics are computed** and none
@@ -10,10 +10,23 @@ families, one scenario per cell, every cell filled.
 > scenario-condition cell is uninformative on its own. Only pooled figures are
 > reported.
 >
-> **No infrastructure data is involved.** Every scenario's telemetry is seeded
-> from the RCAEval RE2 file and torn down after the run. Retrieval is scoped by
-> `scenario_id` on both stores, and each log prints the store census before and
-> after seeding. No host-cluster data reaches any prompt.
+> **Isolation was weaker than first reported.** Retrieval for the prompts was
+> filtered by `scenario_id`. The isolation check was not effective: it inspected
+> `evidence_eval`, which was empty, while scenarios were written to `evidence`,
+> which already held 1,103 to 3,806 other points. GPCS's graph
+> traversal had no scenario filter, so evidence from outside the scenario cannot
+> be ruled out in the GPCS scores.
+>
+> **GPCS ran without its search step.** A bug in `scripts/trace_scenario.py` made
+> every evidence search fail silently, so all GPCS scores here come from graph
+> traversal alone. Rescoring the same claims with search working gives nearly the
+> same total (408 supported instead of 404) and no better accuracy. See
+> "Pipeline properties" in the experiment README.
+>
+> **An earlier, larger study exists.** A 36-scenario evaluation (3,685 claims) is
+> on the branch `research/corrected-36-scenario-evaluation`. It also found
+> no benefit from graph retrieval: hybrid and vector retrieval scored the same.
+> The 18 scenarios here were run afterwards and should be read alongside it.
 >
 > **No manual labelling.** Correctness verdicts come from the deterministic
 > Python labeller run during each scenario, and `claims.csv` is rebuilt from the
@@ -198,13 +211,13 @@ cannot be tuned on a distribution with this shape.*
 
 ## The five hypotheses
 
-The project rests on five claims. **Four are supported by this evaluation; one
-is refuted** — and the refuted one is the claim the design was built on.
+The project rests on five claims. **Three are supported by this evaluation, one
+is partly supported and one is refuted** — and the refuted one is the claim the design was built on.
 
 | # | Hypothesis | Verdict | Evidence |
 |---|---|---|---|
 | **H1** | An operational system already carries a real dependency graph, obtainable as a by-product rather than at extra cost. | ✅ **Supported** | All 54 runs built a typed property graph from RCAEval telemetry with no annotation step. True by construction, and it held at scale. |
-| **H2** | The pipeline runs reliably end to end at scale. | ✅ **Supported** | 54/54 runs completed. **Zero** fallbacks or timeouts across 1,057 LLM calls and 5.20 h of wall clock, producing paired verdicts for all 1,950 claims. |
+| **H2** | The pipeline runs reliably end to end at scale. | ⚠️ **Partly** | 54/54 runs completed across 1,057 LLM calls and 5.20 h of wall clock. Claim extraction failed in 2 runs and fell back to sentence splitting. All runs produced paired verdicts for all 1,950 claims. |
 | **H3** | A graph can verify generated claims at no additional model cost. | ✅ **Supported** | GPCS scores every claim by Neo4j and Qdrant query in milliseconds, at **0 extra LLM calls**, against self-consistency's 2 extra generations per claim. It also behaves distinctly: 79.3% unsupported vs 53.0%. |
 | **H4** | Ranked graph retrieval reduces context cost against dumping all evidence. | ✅ **Supported** | HYBRID cuts the mean request payload **51.9%** against RAW (13,196 vs 27,406 chars), produces the fewest claims (619 vs 703), and yields the highest evaluable coverage (6.1% vs 3.6%). |
 | **H5** | A claim traceable to nearby graph evidence is more likely to be **true**. | ❌ **Refuted** | On the 93 adjudicable claims, GPCS's flag-rate gap is **+5.1 pp** at precision **0.627**, against a **0.613** base rate — the score for flagging everything. Self-consistency is **−0.7 pp**. Provenance predicts reachability, not truth. |
@@ -212,11 +225,11 @@ is refuted** — and the refuted one is the claim the design was built on.
 ```mermaid
 flowchart LR
     H1["<b>H1</b> graph is free"] --> OK["✅ SUPPORTED"]
-    H2["<b>H2</b> runs reliably"] --> OK
+    H2["<b>H2</b> runs reliably"] --> PART["⚠️ PARTLY"]
     H3["<b>H3</b> verifies at zero cost"] --> OK
     H4["<b>H4</b> ranked retrieval is cheaper"] --> OK
     H5["<b>H5</b> traceable ⇒ true"] --> NO["❌ REFUTED"]
-    OK --> C["a cheap, fast, reliable way<br/>to compute a number"]
+    OK --> C["a cheap, fast way<br/>to compute a number"]
     NO --> D["...that does not indicate<br/>whether the claim is true"]
 
     style OK fill:#dcefe6,stroke:#1f6f5c
@@ -237,7 +250,7 @@ Verdicts against the project's single register, RQ1–RQ7, defined in
 | RQ | Question | Verdict | Evidence |
 |---|---|---|---|
 | **RQ1** | Does GPCS behave differently from self-consistency, and does either flag track correctness? | **Partly against** | Distinct: 79.3% vs 53.0% unsupported. But on 93 adjudicable claims neither tracks correctness (GPCS +5.1 pp at 0.627 precision, SC −0.7 pp at 0.610, base rate 0.613). |
-| **RQ2** | Is the measured result real end-to-end? | **Yes** | 54/54 runs, 0 fallbacks, deterministic labeller, `claims.csv` regenerable by committed script. |
+| **RQ2** | Is the measured result real end-to-end? | **Mostly** | 54/54 runs, 2 claim-extraction fallbacks, deterministic labeller, `claims.csv` regenerable by committed script. |
 | **RQ3** | Does graph retrieval beat dumping all evidence into context? | **Cost win only** | 51.9% smaller payloads and the best evaluable coverage; but the worst consistent:contradicted ratio (12:26). No accuracy advantage. |
 | **RQ4** | Is any retrieval benefit symbolic or neural? | **Not measured** | No retrieval ablation was run. |
 | **RQ5** | Does the five-agent ensemble beat one model at matched compute? | Deferred |  |
@@ -249,7 +262,7 @@ Verdicts against the project's single register, RQ1–RQ7, defined in
 Engineering findings, stated separately because they are not research claims:
 
 - **Zero-cost verification gate.** GPCS adds no LLM calls; self-consistency costs 2 extra generations per claim.
-- **Reliability.** 54 runs, 1,057 LLM calls, 5.20 h, 0 fallbacks or timeouts.
+- **Reliability.** 54 runs, 1,057 LLM calls, 5.20 h, 2 claim-extraction fallbacks.
 - **Regenerable analysis.** `build_claims_csv.py` rebuilds `claims.csv` from the logs deterministically. The same logs always produce the same file.
 
 ## Interpretation

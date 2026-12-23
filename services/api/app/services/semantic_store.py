@@ -21,6 +21,10 @@ from app.services.evidence_chunking import chunk_evidence
 logger = logging.getLogger(__name__)
 
 
+class EvidenceUnavailableError(RuntimeError):
+    """Raised in strict mode when evidence could not be stored or retrieved."""
+
+
 def _scenario_filter(scenario_id: str | None) -> Filter | None:
     """Qdrant filter restricting a search to one benchmark scenario.
 
@@ -37,6 +41,8 @@ def _scenario_filter(scenario_id: str | None) -> Filter | None:
 class SemanticVectorStore:
     """Semantic vector store implementing fallback capabilities."""
 
+    strict = False
+
     def __init__(
         self,
         storage_path: str | None = None,
@@ -52,6 +58,10 @@ class SemanticVectorStore:
         # Eval runs point this at a dedicated collection so wholesale purges
         # cannot reach real traffic.
         self.collection_name = os.getenv("QDRANT_COLLECTION", "evidence")
+        # Evaluation runs set this. A failure then raises, rather than being
+        # answered by hashed vectors or the local file store, either of which
+        # would change what is being measured without saying so.
+        self.strict = False
         self.documents: list[dict[str, Any]] = []
         self._load()
 
@@ -88,7 +98,11 @@ class SemanticVectorStore:
     def _embed(self, text: str) -> tuple[list[float], str]:
         try:
             return self.embedder.embed(text), "sentence-transformer"
-        except EmbeddingUnavailable:
+        except EmbeddingUnavailable as exc:
+            if self.strict:
+                raise EvidenceUnavailableError(
+                    f"embedding model unavailable: {exc}"
+                ) from exc
             return self.fallback_embedder.embed(text), "hashed-file-fallback"
 
     def _build_chunk_document(
@@ -125,7 +139,7 @@ class SemanticVectorStore:
         self.documents.append(document)
         if backend == "sentence-transformer":
             try:
-                self.vector_client.upsert(
+                stored = self.vector_client.upsert(
                     chunk_id,
                     embedding,
                     {"id": chunk_id, "text": chunk, **chunk_metadata},
@@ -133,6 +147,11 @@ class SemanticVectorStore:
                 )
             except QDRANT_ERRORS as exc:
                 logger.warning("Could not upsert semantic vector: %s", exc)
+                stored = False
+            if self.strict and not stored:
+                raise EvidenceUnavailableError(
+                    f"could not store vector {chunk_id!r} in {self.collection_name!r}"
+                )
         return document
 
     def index_document(
@@ -161,6 +180,35 @@ class SemanticVectorStore:
         self._save()
         return indexed[0] if indexed else {}
 
+    @staticmethod
+    def _point_to_result(point: Any) -> dict[str, Any]:
+        return {
+            "id": point.payload.get("id", str(point.id)),
+            "text": point.payload.get("text", ""),
+            "metadata": {
+                key: value
+                for key, value in point.payload.items()
+                if key not in {"id", "text"}
+            },
+            "score": float(point.score),
+        }
+
+    def _search_strict(
+        self, query_embedding: list[float], limit: int, scenario_id: str | None
+    ) -> list[dict[str, Any]]:
+        """Search Qdrant only. A failure raises; no match returns []."""
+        try:
+            points = self.vector_client.search(
+                query_embedding,
+                limit=limit,
+                query_filter=_scenario_filter(scenario_id),
+                collection_name=self.collection_name,
+                raise_on_error=True,
+            )
+        except QDRANT_ERRORS as exc:
+            raise EvidenceUnavailableError(f"vector search failed: {exc}") from exc
+        return [self._point_to_result(point) for point in points]
+
     def search(
         self, query: str, limit: int = 5, scenario_id: str | None = None
     ) -> list[dict[str, Any]]:
@@ -178,6 +226,8 @@ class SemanticVectorStore:
         store" and contaminated every retrieval condition.
         """
         query_embedding, backend = self._embed(query)
+        if self.strict:
+            return self._search_strict(query_embedding, limit, scenario_id)
         if backend == "sentence-transformer":
             try:
                 points = self.vector_client.search(
@@ -190,19 +240,7 @@ class SemanticVectorStore:
                 logger.warning("Could not search semantic vector store: %s", exc)
                 points = []
             if points:
-                return [
-                    {
-                        "id": point.payload.get("id", str(point.id)),
-                        "text": point.payload.get("text", ""),
-                        "metadata": {
-                            key: value
-                            for key, value in point.payload.items()
-                            if key not in {"id", "text"}
-                        },
-                        "score": float(point.score),
-                    }
-                    for point in points
-                ]
+                return [self._point_to_result(point) for point in points]
 
         # Qdrant or the model is down: search local evidence. Scenario scope
         # applies here too, or the fallback reintroduces the contamination.

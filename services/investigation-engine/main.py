@@ -5,8 +5,10 @@
 
 import json
 import os
+import re
 import http.server
 import socketserver
+import traceback
 from typing import List, Dict, Any
 import requests
 
@@ -215,6 +217,27 @@ class Neo4jClient:
 neo4j_client = Neo4jClient()
 
 
+# Raised when Neo4j cannot be read, or returns something unexpected.
+GRAPH_ERRORS = (
+    RuntimeError,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+    OSError,
+    Neo4jError,
+    ServiceUnavailable,
+)
+
+# Whole words only: a bare "auth" substring also matched service names such as
+# ts-auth-service, so the security agent fired on every scenario about them.
+_CREDENTIAL_PATTERN = re.compile(
+    r"(?<![\w-])(?:passwords?|wrong-password|unauthori[sz]ed|access denied|auth"
+    r"|authentication|credentials?)(?![\w-])",
+    re.IGNORECASE,
+)
+
+
 # Specialist Agents Definition
 def _call_llm_agent(
     prompt: str,
@@ -391,6 +414,50 @@ def _analyze_security_rules(metadata: dict, threat_detected: bool) -> tuple[str,
     return finding, confidence
 
 
+def _retrieved_evidence(retrieval_context: Any) -> list[Any]:
+    """The evidence items an evaluation run supplied, if any."""
+    if isinstance(retrieval_context, dict):
+        return list(retrieval_context.get("results") or [])
+    return []
+
+
+def _rules_result(
+    name: str, verdict: tuple[str, float] | None, metadata: dict
+) -> Dict[str, Any]:
+    """The rule-based answer used when the LLM call for an agent failed.
+
+    llm_failed lets callers tell it apart from the model's own finding.
+    verdict is None when there was no direct data for the rules to read.
+    """
+    finding, confidence = verdict or ("The model could not be reached.", 0.0)
+    return {
+        "name": name,
+        "finding": finding,
+        "confidence": confidence,
+        "metadata": metadata,
+        "source": "rules",
+        "llm_failed": True,
+    }
+
+
+def _no_data_result(name: str, what: str, error: str | None = None) -> Dict[str, Any]:
+    """An agent with nothing to look at says so, at zero confidence.
+
+    It used to answer "within normal operational limits" at 0.8, which the
+    consensus step could not tell apart from a real, reassuring finding.
+    """
+    finding = f"No {what} available for this pod."
+    if error:
+        finding = f"Could not read {what}: {error}"
+    return {
+        "name": name,
+        "finding": finding,
+        "confidence": 0.0,
+        "metadata": {},
+        "source": "no_data",
+    }
+
+
 def _retrieval_items(retrieval_context: Any) -> Any:
     """Return the retrieved evidence carried by a retrieval_context envelope,
     or None when it carries none.
@@ -422,20 +489,20 @@ def _retrieval_items(retrieval_context: Any) -> Any:
     return None
 
 
-def run_monitoring_agent(
+def run_monitoring_agent(  # pylint: disable=too-many-arguments,too-many-locals
     pod_name: str,
     llm_config: dict[str, Any] | None = None,
     evidence_context: list[dict[str, Any]] | None = None,
     retrieval_context: dict[str, Any] | None = None,
+    direct_telemetry: bool = True,
 ) -> Dict[str, Any]:
     """Monitoring Agent: Inspects metric trends and utilization anomalies."""
-    finding = "Pod resource utilization metrics are within normal operational limits."
-    confidence = 0.8
     metadata = {}
     metrics_log = []
+    error = None
 
     try:
-        if NEO4J_AVAILABLE:
+        if NEO4J_AVAILABLE and direct_telemetry:
             records = neo4j_client.execute_query(
                 """
                 MATCH (p:Pod {name: $pod_name})-[:GENERATES]->(m:Metric)
@@ -456,12 +523,13 @@ def run_monitoring_agent(
                         if "memory" in r["name"].lower() or "mem" in r["name"].lower()
                     ],
                 }
-    except (RuntimeError, Neo4jError, ServiceUnavailable) as exc:
-        finding = f"Monitoring metrics unreachable (offline fallback): {str(exc)}"
-        confidence = 0.5
+    except GRAPH_ERRORS as exc:
+        error = str(exc)
 
-    # Attempt LLM reasoning if database returned metrics
-    if metrics_log:
+    if not metrics_log and not _retrieved_evidence(retrieval_context):
+        return _no_data_result("monitoring", "metric data", error)
+
+    if metrics_log or _retrieved_evidence(retrieval_context):
         prompt = (
             f"You are a Specialist Monitoring Agent.\n"
             f"Analyze metrics for Pod '{pod_name}' to check "
@@ -499,36 +567,30 @@ def run_monitoring_agent(
                     **metadata,
                     "anomalies": llm_res.get("anomalies", []),
                 },
+                "source": "llm",
             }
 
-    if metrics_log:
-        finding, confidence = _analyze_metrics_rules(metadata)
-
-    return {
-        "name": "monitoring",
-        "finding": finding,
-        "confidence": confidence,
-        "metadata": metadata,
-    }
+    return _rules_result(
+        "monitoring",
+        _analyze_metrics_rules(metadata) if metrics_log else None,
+        metadata,
+    )
 
 
-# The agent assembles graph evidence, retrieval context, prompt and response
-# handling in one pass; the locals are that single flow's state.
-def run_log_agent(  # pylint: disable=too-many-locals
+def run_log_agent(  # pylint: disable=too-many-arguments,too-many-locals
     pod_name: str,
     error_logs: List[str],
     llm_config: dict[str, Any] | None = None,
     evidence_context: list[dict[str, Any]] | None = None,
     retrieval_context: dict[str, Any] | None = None,
+    direct_telemetry: bool = True,
 ) -> Dict[str, Any]:
     """Log Agent: Performs classification and error pattern recognition."""
-    finding = "No critical error signatures detected in application logs."
-    confidence = 0.6
-    metadata = {}
+    error = None
 
     # Query from database if list is empty
     logs_to_scan = list(error_logs)
-    if not logs_to_scan and NEO4J_AVAILABLE:
+    if not logs_to_scan and NEO4J_AVAILABLE and direct_telemetry:
         try:
             records = neo4j_client.execute_query(
                 """
@@ -540,10 +602,13 @@ def run_log_agent(  # pylint: disable=too-many-locals
                 {"pod_name": pod_name},
             )
             logs_to_scan = [r["msg"] for r in records]
-        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
-            pass
+        except GRAPH_ERRORS as exc:
+            error = str(exc)
 
-    if logs_to_scan:
+    if not logs_to_scan and not _retrieved_evidence(retrieval_context):
+        return _no_data_result("logs", "error logs", error)
+
+    if logs_to_scan or _retrieved_evidence(retrieval_context):
         prompt = (
             f"You are a Specialist Log Agent.\n"
             f"Analyze logs for Pod '{pod_name}' to check "
@@ -583,35 +648,31 @@ def run_log_agent(  # pylint: disable=too-many-locals
                     "category": llm_res.get("category", "general"),
                     "scanned_logs_count": len(logs_to_scan),
                 },
+                "source": "llm",
             }
 
-        error_text = " ".join(logs_to_scan).lower()
-        finding, confidence, metadata = _analyze_logs_rules(
-            error_text, len(logs_to_scan)
-        )
-
-    return {
-        "name": "logs",
-        "finding": finding,
-        "confidence": confidence,
-        "metadata": metadata,
-    }
+    if not logs_to_scan:
+        return _rules_result("logs", None, {})
+    finding, confidence, metadata = _analyze_logs_rules(
+        " ".join(logs_to_scan).lower(), len(logs_to_scan)
+    )
+    return _rules_result("logs", (finding, confidence), metadata)
 
 
-def run_deployment_agent(
+def run_deployment_agent(  # pylint: disable=too-many-arguments,too-many-locals
     pod_name: str,
     llm_config: dict[str, Any] | None = None,
     evidence_context: list[dict[str, Any]] | None = None,
     retrieval_context: dict[str, Any] | None = None,
+    direct_telemetry: bool = True,
 ) -> Dict[str, Any]:
     """Deployment Agent: Correlates rollout states, replicasets, and git commits."""
-    finding = "No recent rollout changes or code deployment regressions registered."
-    confidence = 0.6
     metadata = {}
     deployment_info = {}
+    error = None
 
     try:
-        if NEO4J_AVAILABLE:
+        if NEO4J_AVAILABLE and direct_telemetry:
             records = neo4j_client.execute_query(
                 """
                 MATCH (p:Pod {name: $pod_name})<-[:MANAGES]-(d:Deployment)
@@ -630,10 +691,13 @@ def run_deployment_agent(
                     "commit_sha": deployment_info.get("sha"),
                     "recent_change": True,
                 }
-    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
-        pass
+    except GRAPH_ERRORS as exc:
+        error = str(exc)
 
-    if deployment_info:
+    if not deployment_info and not _retrieved_evidence(retrieval_context):
+        return _no_data_result("deployments", "deployment data", error)
+
+    if deployment_info or _retrieved_evidence(retrieval_context):
         prompt = (
             f"You are a Specialist Deployment Agent.\n"
             f"Analyze deployment and Git status for Pod '{pod_name}' "
@@ -671,32 +735,34 @@ def run_deployment_agent(
                 "finding": str(llm_res["finding"]),
                 "confidence": round(_coerce_confidence(llm_res.get("confidence")), 2),
                 "metadata": metadata,
+                "source": "llm",
             }
 
-        finding, confidence = _analyze_deployments_rules(deployment_info, metadata)
+    return _rules_result(
+        "deployments",
+        (
+            _analyze_deployments_rules(deployment_info, metadata)
+            if deployment_info
+            else None
+        ),
+        metadata,
+    )
 
-    return {
-        "name": "deployments",
-        "finding": finding,
-        "confidence": confidence,
-        "metadata": metadata,
-    }
 
-
-def run_topology_agent(
+def run_topology_agent(  # pylint: disable=too-many-arguments,too-many-locals
     pod_name: str,
     llm_config: dict[str, Any] | None = None,
     evidence_context: list[dict[str, Any]] | None = None,
     retrieval_context: dict[str, Any] | None = None,
+    direct_telemetry: bool = True,
 ) -> Dict[str, Any]:
     """Topology Agent: Analyzes cascade paths and scheduled host neighbors."""
-    finding = "Pod dependency tree and networking paths are fully operational."
-    confidence = 0.7
     metadata = {}
     topology_info = {}
+    error = None
 
     try:
-        if NEO4J_AVAILABLE:
+        if NEO4J_AVAILABLE and direct_telemetry:
             dep_records = neo4j_client.execute_query(
                 """
                 MATCH (p:Pod {name: $pod_name})-[:BELONGS_TO]->(s:Service)
@@ -709,8 +775,11 @@ def run_topology_agent(
                 """
                 MATCH (p:Pod {name: $pod_name})-[:RUNS_ON]->(n:Node)
                 MATCH (n)<-[:RUNS_ON]-(other:Pod)
-                WHERE NOT other.status IN ['Running', 'Succeeded']
-                RETURN n.name as node, collect(other.name) as bad_pods
+                WITH n, [pod IN collect(other)
+                         WHERE pod.name <> $pod_name
+                           AND NOT pod.status IN ['Running', 'Succeeded']
+                         | pod.name] AS bad_pods
+                RETURN n.name as node, bad_pods
                 """,
                 {"pod_name": pod_name},
             )
@@ -726,10 +795,14 @@ def run_topology_agent(
                 "dependencies": topology_info["dependencies"],
                 "noisy_neighbors": topology_info["noisy_neighbors"],
             }
-    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
-        pass
+    except GRAPH_ERRORS as exc:
+        error = str(exc)
 
-    if topology_info:
+    has_topology = any(topology_info.values())
+    if not has_topology and not _retrieved_evidence(retrieval_context):
+        return _no_data_result("topology", "topology data", error)
+
+    if has_topology or _retrieved_evidence(retrieval_context):
         prompt = (
             f"You are a Specialist Topology Agent.\n"
             f"Analyze topology for Pod '{pod_name}' to check "
@@ -764,70 +837,52 @@ def run_topology_agent(
                 "finding": str(llm_res["finding"]),
                 "confidence": round(_coerce_confidence(llm_res.get("confidence")), 2),
                 "metadata": metadata,
+                "source": "llm",
             }
 
-        finding, confidence = _analyze_topology_rules(topology_info, metadata)
-
-    return {
-        "name": "topology",
-        "finding": finding,
-        "confidence": confidence,
-        "metadata": metadata,
-    }
+    return _rules_result(
+        "topology",
+        _analyze_topology_rules(topology_info, metadata) if has_topology else None,
+        metadata,
+    )
 
 
-def run_security_agent(
+def run_security_agent(  # pylint: disable=too-many-arguments,too-many-locals
     pod_name: str,
     error_logs: List[str],
     llm_config: dict[str, Any] | None = None,
     evidence_context: list[dict[str, Any]] | None = None,
     retrieval_context: dict[str, Any] | None = None,
+    direct_telemetry: bool = True,
 ) -> Dict[str, Any]:
     """Security Agent: Reviews IAM access privileges and credentials."""
-    finding = "No security breaches, secret reference warnings, or RBAC alerts."
-    confidence = 0.8
     metadata = {}
     threat_detected = False
-    security_logs = []
+    error = None
+    retrieved = _retrieved_evidence(retrieval_context)
+    security_logs = list(error_logs)
 
-    if any(
-        kw in " ".join(error_logs).lower()
-        for kw in [
-            "password",
-            "unauthorized",
-            "access denied",
-            "auth",
-            "credential",
-            "wrong-password",
-        ]
-    ):
-        threat_detected = True
-        security_logs = error_logs
-        metadata = {"category": "credentials"}
-    else:
+    if not security_logs and NEO4J_AVAILABLE and direct_telemetry:
         try:
-            if NEO4J_AVAILABLE:
-                records = neo4j_client.execute_query(
-                    """
-                    MATCH (p:Pod {name: $pod_name})-[:GENERATES]->(l:Log)
-                    WHERE l.message CONTAINS 'password'
-                       OR l.message CONTAINS 'unauthorized'
-                       OR l.message CONTAINS 'access denied'
-                       OR l.message CONTAINS 'auth'
-                    RETURN l.message as msg
-                    LIMIT 3
-                    """,
-                    {"pod_name": pod_name},
-                )
-                if records:
-                    threat_detected = True
-                    security_logs = [r["msg"] for r in records]
-                    metadata = {
-                        "category": "credentials",
-                        "log_sample": records[0]["msg"],
-                    }
-        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
-            pass
+            records = neo4j_client.execute_query(
+                """
+                MATCH (p:Pod {name: $pod_name})-[:GENERATES]->(l:Log)
+                RETURN l.message as msg
+                ORDER BY l.timestamp DESC LIMIT 50
+                """,
+                {"pod_name": pod_name},
+            )
+            security_logs = [r["msg"] for r in records]
+        except GRAPH_ERRORS as exc:
+            error = str(exc)
+
+    if not security_logs and not retrieved:
+        return _no_data_result("security", "security logs", error)
+
+    scanned = " ".join(security_logs) + " " + json.dumps(retrieved, default=str)
+    if _CREDENTIAL_PATTERN.search(scanned):
+        threat_detected = True
+        metadata = {"category": "credentials"}
 
     if threat_detected:
         prompt = (
@@ -866,16 +921,21 @@ def run_security_agent(
                     **metadata,
                     "threat_detected": bool(llm_res.get("threat_detected", True)),
                 },
+                "source": "llm",
             }
 
-        finding, confidence = _analyze_security_rules(metadata, threat_detected)
+        return _rules_result(
+            "security",
+            _analyze_security_rules(metadata, threat_detected),
+            {**metadata, "threat_detected": True},
+        )
 
-    metadata["threat_detected"] = threat_detected
     return {
         "name": "security",
-        "finding": finding,
-        "confidence": confidence,
-        "metadata": metadata,
+        "finding": "No credential or access problems in the evidence reviewed.",
+        "confidence": 0.8,
+        "metadata": {"threat_detected": False},
+        "source": "rules",
     }
 
 
@@ -924,14 +984,30 @@ class InvestigationHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(404, {"status": "not_found"})
             return
 
-        length = int(self.headers.get("Content-Length", "0"))
-        payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            result = self._analyze(payload)
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            # Reply with the failure. An unhandled error here used to drop the
+            # connection, and the caller carried on without any specialist.
+            traceback.print_exc()
+            self._send_json(
+                500, {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+            )
+            return
+        self._send_json(200, result)
 
+    @staticmethod
+    def _analyze(payload: dict[str, Any]) -> dict[str, Any]:
+        """Run the five specialists over one request."""
         pod_name = payload.get("pod_name", "unknown")
         pod_status = payload.get("pod_status", "Unknown")
         error_logs = payload.get("error_logs", [])
         evidence_context = payload.get("evidence_context", [])
         retrieval_context = payload.get("retrieval_context", {})
+        # Evaluation runs send False: the supplied evidence is then all there is.
+        direct_telemetry = payload.get("direct_telemetry", True)
         llm_config = {
             "provider": payload.get("llm_provider"),
             "api_key": payload.get("llm_api_key"),
@@ -945,6 +1021,7 @@ class InvestigationHandler(http.server.BaseHTTPRequestHandler):
             llm_config=llm_config,
             evidence_context=evidence_context,
             retrieval_context=retrieval_context,
+            direct_telemetry=direct_telemetry,
         )
         logs_res = run_log_agent(
             pod_name,
@@ -952,18 +1029,21 @@ class InvestigationHandler(http.server.BaseHTTPRequestHandler):
             llm_config=llm_config,
             evidence_context=evidence_context,
             retrieval_context=retrieval_context,
+            direct_telemetry=direct_telemetry,
         )
         deployments_res = run_deployment_agent(
             pod_name,
             llm_config=llm_config,
             evidence_context=evidence_context,
             retrieval_context=retrieval_context,
+            direct_telemetry=direct_telemetry,
         )
         topology_res = run_topology_agent(
             pod_name,
             llm_config=llm_config,
             evidence_context=evidence_context,
             retrieval_context=retrieval_context,
+            direct_telemetry=direct_telemetry,
         )
         security_res = run_security_agent(
             pod_name,
@@ -971,25 +1051,22 @@ class InvestigationHandler(http.server.BaseHTTPRequestHandler):
             llm_config=llm_config,
             evidence_context=evidence_context,
             retrieval_context=retrieval_context,
+            direct_telemetry=direct_telemetry,
         )
 
-        # Build response
-        self._send_json(
-            200,
-            {
-                "status": "success",
-                "service": "investigation-engine",
-                "pod_name": pod_name,
-                "pod_status": pod_status,
-                "agents": [
-                    monitoring_res,
-                    logs_res,
-                    deployments_res,
-                    topology_res,
-                    security_res,
-                ],
-            },
-        )
+        return {
+            "status": "success",
+            "service": "investigation-engine",
+            "pod_name": pod_name,
+            "pod_status": pod_status,
+            "agents": [
+                monitoring_res,
+                logs_res,
+                deployments_res,
+                topology_res,
+                security_res,
+            ],
+        }
 
 
 # Map HTTP handlers

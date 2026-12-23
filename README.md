@@ -78,8 +78,10 @@ experiment.
 > provenance scoring in Experiment 2 for that reason.
 >
 > **GPCS's semantic term is a constant in Experiment 1.** Its evidence comes
-> from graph traversal, which assigns a fixed score (`0.75` within two hops,
-> `0.6` beyond) rather than a measured similarity. The trust score is therefore
+> only from graph traversal, which assigns a fixed score (`0.75` within two hops,
+> `0.6` beyond). A bug, now fixed, made its semantic search fail silently in
+> every run. Rescoring with search working did not improve accuracy
+> ([details](experiment-1-benchmark/README.md#pipeline-properties)). The trust score is therefore
 > determined by graph reachability:
 > `0.45×0.75 + 0.35×0.50 + 0.25×0.81 − 0.15×0.05 = 0.7075 ≈ 0.708`, which is the
 > value taken by 85 of the 1,950 claims. Read those results as measuring
@@ -194,17 +196,17 @@ comes from the 18-scenario evaluation, which computes **no inferential statistic
 
 | RQ | Question | Verdict |
 |---|---|---|
-| **RQ1** | Does GPCS behave differently from self-consistency, and does either flag track claim correctness? | **Partly against.** Distinct - 79.3% vs 53.0% unsupported, stricter in all 54 runs. But on 93 adjudicable claims neither tracks correctness (GPCS +5.1 pp at 0.627 precision, SC -0.7 pp at 0.610, base rate 0.613). |
-| **RQ2** | Is the measured result real end-to-end, not an artefact of a simulated scorer? | **Yes.** 54/54 runs completed, zero fallbacks or timeouts, paired verdicts for all 1,950 claims, deterministic labeller, `claims.csv` regenerable by committed script. |
+| **RQ1** | Does GPCS behave differently from self-consistency, and does either flag track claim correctness? | **Partly against.** Distinct - 79.3% vs 53.0% unsupported, stricter in 51 of 54 runs. But on 93 adjudicable claims neither tracks correctness (GPCS +5.1 pp at 0.627 precision, SC -0.7 pp at 0.610, base rate 0.613). |
+| **RQ2** | Is the measured result real end-to-end, not an artefact of a simulated scorer? | **Mostly.** 54/54 runs completed, but claim extraction failed in 2 of them (one after a 60 s timeout) and fell back to sentence splitting. Paired verdicts for all 1,950 claims, deterministic labeller, `claims.csv` regenerable by committed script. |
 | **RQ3** | Does graph-structured retrieval beat dumping all evidence into context? | **Cost win only.** HYBRID cuts the request payload **51.9% vs RAW** and gives the best evaluable coverage (6.1%), but the worst consistent:contradicted ratio (12:26). No accuracy advantage. |
-| **RQ4** | Is any retrieval benefit symbolic-structural or neural-semantic? | **Not measured.** No retrieval ablation was run. Highest-value experiment outstanding. |
+| **RQ4** | Is any retrieval benefit symbolic-structural or neural-semantic? | **Not measured here.** An earlier 36-scenario study (branch `research/corrected-36-scenario-evaluation`) found hybrid and vector retrieval scored the same. |
 | **RQ5** | Does the five-agent architecture beat a single model at matched compute? | Deferred to v2. |
 | **RQ6** | Are the confidence scores calibrated, and would fitted weights beat hand-set ones? | Deferred to v2. |
 | **RQ7** | Which claim types are each verifier's blind spot? | Deferred to v2 - 4.8% coverage is still too thin to stratify. |
 
 **What the evaluation establishes operationally** - engineering results, not
 research claims: the pipeline runs reliably end-to-end across 54 runs and 1,057
-LLM calls with zero failures; GPCS supplies an evidence gate at **zero
+LLM calls, with 2 claim-extraction fallbacks; GPCS supplies an evidence gate at **zero
 additional LLM cost** against self-consistency's 2 extra generations per claim;
 and requiring both verifiers to accept keeps just **308 of 1,950 claims — an
 84.2% reduction** in volume.
@@ -213,19 +215,20 @@ and requiring both verifiers to accept keeps just **308 of 1,950 claims — an
 
 ### 4. The five hypotheses
 
-The project rests on five claims. **Four are supported; one is refuted** — and
+The project rests on five claims. **Three are supported, one is partly supported
+and one is refuted** — and
 the refuted one is the claim the whole design was built on.
 
 | # | Hypothesis | Verdict | Evidence |
 |---|---|---|---|
 | **H1** | An operational system already carries a real dependency graph, obtainable free rather than at extra cost. | ✅ **Supported** | All 54 runs built a typed property graph from RCAEval telemetry with no annotation step. |
-| **H2** | The pipeline runs reliably end to end at scale. | ✅ **Supported** | 54/54 runs completed. **Zero** fallbacks or timeouts across 1,057 LLM calls and 5.20 h, producing paired verdicts for all 1,950 claims. |
+| **H2** | The pipeline runs reliably end to end at scale. | ⚠️ **Partly** | 54/54 runs completed across 1,057 LLM calls and 5.20 h. Claim extraction failed in 2 runs and fell back to sentence splitting, without being reported at the time. All runs produced paired verdicts for all 1,950 claims. |
 | **H3** | A graph can verify generated claims at no additional model cost. | ✅ **Supported** | GPCS scores every claim by database query at **0 extra LLM calls**, against self-consistency's 2 extra generations. It also behaves distinctly: 79.3% unsupported vs 53.0%. |
 | **H4** | Ranked graph retrieval reduces context cost against dumping all evidence. | ✅ **Supported** | HYBRID cuts the mean request payload **51.9%** (13,196 vs 27,406 chars), produces the fewest claims, and gives the best evaluable coverage (6.1%). |
 | **H5** | A claim traceable to nearby graph evidence is more likely to be **true**. | ❌ **Refuted** | On 93 adjudicable claims GPCS's flag-rate gap is **+5.1 pp** at precision **0.627** against a **0.613** base rate — the score for flagging everything. Self-consistency is **−0.7 pp**. |
 
 **H5 is the load-bearing one.** H1–H4 establish that the graph is free, the
-system is reliable, verification is cheap and ranked retrieval is cheaper. None
+system mostly runs to completion, verification is cheap and ranked retrieval is cheaper. None
 of that matters much if traceable evidence does not indicate a true claim — and
 it does not. **Provenance predicts reachability, not truth.** That is the
 finding, and it is negative.
@@ -240,8 +243,8 @@ finding, and it is negative.
 
 To keep evaluation findings honest and transparent, here is what the results do **not** claim:
 
-1. **Strictness ≠ Superior Accuracy:** GPCS is stricter than Self-Consistency (rejection rate 79.3% vs 53.0%), but flagging more claims reflects a stricter database evidence gate—not higher accuracy. Across the 22 ground-truth claims, both verifiers differ by only 1 claim net.
-2. **Single-Run Flag Rates Are Not Accuracy:** A single scenario run measures verifier strictness, not overall Precision/Recall. True verifier accuracy is evaluated over the combined 6-scenario dataset.
+1. **Strictness ≠ Superior Accuracy:** GPCS is stricter than Self-Consistency (rejection rate 79.3% vs 53.0%), but flagging more claims reflects a stricter database evidence gate—not higher accuracy. Only 93 of the 1,950 claims could be labelled correct or wrong, too few to rank the two methods.
+2. **Single-Run Flag Rates Are Not Accuracy:** A single scenario run measures verifier strictness, not overall Precision/Recall. Accuracy needs hand-labelled claims, which do not exist yet.
 3. **Fault Diagnosis, Not Service Localization:** The benchmark identifies the affected target service (`ts-order-service`, `carts`, etc.) in advance. The system diagnoses *how/why* the service failed, not *which* service failed across the cluster.
 4. **Coarse Evidence Gate (Binary Thresholding):** GPCS trust scores operate as a strict pass/fail evidence gate (79.3% of claims score `0.000` because no graph evidence cleared the vector similarity floor), rather than a calibrated continuous confidence score.
 
@@ -389,15 +392,15 @@ This is what the study measures: the same claims scored two independent ways.
 flowchart TB
     RCA["RCA narrative from consensus"] --> EX["Atomic claim extraction<br/><small>27–52 per run, mean 36.7</small>"]
 
-    EX --> G["<b>GPCS</b> — evidence-grounded<br/>0.45·semantic + 0.35·proximity<br/>+ 0.25·reliability − 0.15·(min_hop·0.05)<br/><small>0 extra LLM calls</small>"]
-    EX --> S["<b>Self-consistency</b> — model-internal<br/>3 samples @ T=0.8<br/>cosine recurrence ≥ 0.8<br/><small>2 extra generations</small>"]
+    EX --> G["<b>GPCS</b> — evidence-grounded<br/>service, metric, direction and numbers<br/>compared with the records<br/><small>0 extra LLM calls</small>"]
+    EX --> S["<b>Self-consistency</b> — model-internal<br/>3 samples @ T=0.8<br/>similar (≥ 0.8) and in agreement<br/><small>2 extra generations</small>"]
 
-    G --> GV["trust ≥ 0.50 → supported"]
+    G --> GV["supported, contradicted<br/>or not enough evidence"]
     S --> SV["recurrence ≥ 0.5 → supported"]
 
     GV --> CMP{{"Concordance — same verdict?"}}
     SV --> CMP
-    CMP --> R["<b>79.3% vs 53.0% flagged unsupported</b><br/>pooled over 1,950 claims · stricter in 54/54 runs"]
+    CMP --> R["<b>79.3% vs 53.0% flagged unsupported</b><br/>pooled over 1,950 claims · stricter in 51/54 runs"]
 
     classDef contrib fill:#fde68a,stroke:#b45309,stroke-width:3px,color:#451a03
     classDef result fill:#dbeafe,stroke:#1d4ed8,stroke-width:2px,color:#172554
@@ -424,15 +427,13 @@ hybrid_score = 0.50·vector_similarity + 0.30·graph_proximity + 0.20·recency
 Every result carries a `score_breakdown`, so any ranking can be explained term
 by term in the UI.
 
-**Verification.** The narrative is split into atomic claims, then scored by
-GPCS —
-
-```text
-trust = 0.45·semantic + 0.35·proximity + 0.25·reliability − 0.15·(min_hop·0.05)
-```
-
-— and independently by self-consistency (3 samples at temperature 0.8; a claim
-that fails to recur is flagged).
+**Verification.** The narrative is split into atomic claims. GPCS compares each
+with the recorded evidence and returns supported, contradicted or not enough
+evidence. Self-consistency independently flags claims that do not recur in 3
+samples at temperature 0.8. The published results used an earlier GPCS formula
+that did not read the claim. The new check catches misquoted measurements but
+does not confirm root causes, because the records show what changed and not why
+([results and limits](docs/design/GPCS_DESIGN.md#0-the-current-check)).
 
 ---
 

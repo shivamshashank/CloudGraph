@@ -1,37 +1,44 @@
 """Graph-Provenance Claim Scoring (GPCS) implementation.
 
-This module provides a lightweight claim extraction and evidence scoring layer
-for evaluating how well generated RCA statements are grounded in the
-GraphRAG retrieval results.
+Splits a generated analysis into claims, gathers the evidence recorded for the
+incident, and checks each claim against it (see claim_verifier).
+
+Until December 2026 this scored how close a claim's named service was in the
+graph. It never compared the claim with the evidence, so "CPU rose to 37.52" and
+"destroyed by a meteor" both scored 0.705.
 """
 
 import json
+import logging
 import os
 import re
 from typing import Any, Callable
 
 import requests
+from fastapi import HTTPException
 
+from app.database.neo4j_client import NEO4J_CONNECTION_ERRORS
+from app.research.claim_verifier import (
+    CONTRADICTED,
+    NOT_ENOUGH,
+    SUPPORTED,
+    EvidenceIndex,
+    is_measurement,
+    verify_claim,
+)
 from app.retrieval.graph_traversal import graph_traversal_retriever
 from app.schemas import GraphRAGSearchPayload
 
+logger = logging.getLogger(__name__)
+
 ClaimSearchFunc = Callable[[GraphRAGSearchPayload, str], dict[str, Any]]
 
-SOURCE_RELIABILITY = {
-    "pod": 0.90,
-    "service": 0.90,
-    "deployment": 0.90,
-    "incident": 0.90,
-    "log": 0.80,
-    "metric": 0.85,
-    "node": 0.75,
-}
+# Kept for the CSV columns and the UI. It restates the verdict; it is not a
+# probability.
+TRUST_SCORES = {SUPPORTED: 1.0, NOT_ENOUGH: 0.5, CONTRADICTED: 0.0}
 
-# Nearest-neighbour search always returns its top-k, so an unfiltered score
-# can't tell "closest available match" from "no real match". Measured on the
-# live store: vague claims top out at 0.16-0.30, real matches score 0.33-0.87.
-# 0.30 sits just above that noise ceiling.
-MIN_SEMANTIC_EVIDENCE_SCORE = 0.30
+# More than any scenario or single pod holds in one time window.
+MAX_GRAPH_RECORDS = 200
 
 
 def _log_llm_request(provider: str, url: str, payload: dict) -> None:
@@ -190,25 +197,32 @@ def call_llm(
     return None
 
 
+class ClaimScoringError(RuntimeError):
+    """Raised in strict mode when a claim could not be checked properly."""
+
+
 class GraphProvenanceClaimScorer:
     """Implementation of Graph-Provenance Claim Scoring."""
 
     def __init__(
         self,
-        weights: dict[str, float] | None = None,
-        threshold: float = 0.50,
         llm_settings: dict[str, str] | None = None,
         scenario_id: str | None = None,
+        strict: bool = False,
+        subject: str | None = None,
     ):
-        weights = weights or {}
-        self.semantic_weight = weights.get("semantic", 0.45)
-        self.graph_weight = weights.get("graph", 0.35)
-        self.reliability_weight = weights.get("reliability", 0.25)
-        self.penalty_weight = weights.get("penalty", 0.15)
-        self.threshold = threshold
+        # The resource under investigation. Claims often leave it out ("CPU rose
+        # to 37.52"), and it is where the graph walk starts.
+        self.subject = subject
         # Scopes retrieval to one scenario. Unscoped, a claim can be "supported"
         # by another incident's evidence, which would invalidate the ablation.
         self.scenario_id = scenario_id
+        # Evaluation runs set strict: a failed evidence lookup raises instead of
+        # scoring the claim as if there had been no evidence.
+        self.strict = strict
+        self._evidence_errors: list[str] = []
+        # How extract_claims last split its text: "llm" or "sentence_split".
+        self.last_extraction_method: str | None = None
         # Without these, call_llm() has no credentials (the pod carries none as
         # env vars; the real key lives in Neo4j) and silently falls back to the
         # heuristic sentence-splitter. This was happening on every report run.
@@ -235,32 +249,55 @@ class GraphProvenanceClaimScorer:
         id, and an id-based join across the two silently pairs unrelated
         claims (see self_consistency.generate_and_score's extracted_claims).
         """
+        extraction = "supplied"
         if claims is None:
             claims = self.extract_claims(analysis)
-        scored_claims = []
-        unsupported = 0
+            extraction = self.last_extraction_method
+        if not callable(search_func):
+            # The published runs passed the graphrag_search module instead of
+            # the function. The TypeError was swallowed for every claim, so no
+            # claim was ever scored against retrieved evidence.
+            raise TypeError(f"search_func is not callable: {search_func!r}")
 
-        for claim in claims:
-            evidence = self._retrieve_supporting_evidence(claim["text"], search_func)
-            score, details = self._score_claim(evidence)
-            claim_result = {
-                "claim_id": claim["id"],
-                "text": claim["text"],
-                "claim_type": claim["type"],
-                "trust_score": round(score, 3),
-                "unsupported": score < self.threshold,
-                "supporting_evidence": details,
-            }
-            if claim_result["unsupported"]:
-                unsupported += 1
-            scored_claims.append(claim_result)
+        self._evidence_errors = []
+        evidence = self._collect_evidence(claims, search_func)
+        if self._evidence_errors and self.strict:
+            raise ClaimScoringError(
+                "evidence lookup failed: " + "; ".join(self._evidence_errors)
+            )
+        scored_claims = [self._score_claim(claim, evidence) for claim in claims]
 
         total = len(scored_claims)
-        unsupported_rate = round(unsupported / total, 3) if total else 0.0
+
+        def rate(*verdicts: str) -> float:
+            matching = sum(claim["verdict"] in verdicts for claim in scored_claims)
+            return round(matching / total, 3) if total else 0.0
+
         return {
-            "unsupported_claim_rate": unsupported_rate,
+            "unsupported_claim_rate": rate(CONTRADICTED, NOT_ENOUGH),
+            "contradicted_claim_rate": rate(CONTRADICTED),
             "claim_count": total,
             "claims": scored_claims,
+            "claim_extraction": extraction,
+            "errors": sorted(set(self._evidence_errors)),
+        }
+
+    def _score_claim(
+        self, claim: dict[str, str], evidence: EvidenceIndex
+    ) -> dict[str, Any]:
+        """Check one claim and list the records that decided it."""
+        result = verify_claim(claim["text"], evidence)
+        records = [evidence.records[source] for source in result.sources]
+        return {
+            "claim_id": claim["id"],
+            "text": claim["text"],
+            "claim_type": claim["type"],
+            "verdict": result.verdict,
+            "reason": result.reason,
+            "trust_score": TRUST_SCORES[result.verdict],
+            # True for "not enough evidence" as well as "contradicted".
+            "unsupported": result.verdict != SUPPORTED,
+            "supporting_evidence": records[:3],
         }
 
     def extract_claims(self, analysis: dict[str, Any]) -> list[dict[str, str]]:
@@ -272,8 +309,11 @@ class GraphProvenanceClaimScorer:
         )
         llm_claims = self._extract_claims_with_llm(raw_text)
         if llm_claims:
+            self.last_extraction_method = "llm"
             return llm_claims
 
+        logger.warning("LLM claim extraction failed; splitting into sentences")
+        self.last_extraction_method = "sentence_split"
         raw_text = raw_text.replace(" - ", ". ")
         sentences = [
             sentence.strip()
@@ -374,129 +414,100 @@ class GraphProvenanceClaimScorer:
             if any(kw in t.lower() for kw in self._ENTITY_KEYWORDS)
         ]
 
-    def _retrieve_supporting_evidence(
+    def _record_evidence_error(self, step: str, exc: Exception) -> None:
+        logger.warning("GPCS %s failed: %s", step, exc)
+        self._evidence_errors.append(f"{step} failed: {exc}")
+
+    def _collect_evidence(
+        self, claims: list[dict[str, str]], search_func: ClaimSearchFunc
+    ) -> EvidenceIndex:
+        """Gather the records every claim in one analysis is checked against.
+
+        The graph gives what is connected to the investigated resource and to
+        any other resource the claims name. Search adds records the graph does
+        not link. Neither affects a verdict by itself: a record counts only if
+        it says what the claim says.
+        """
+        evidence = EvidenceIndex(subject=self.subject.lower() if self.subject else None)
+        evidence.add_name(self.subject)
+        seen: set[str] = set()
+
+        entities = [self.subject] if self.subject else []
+        for claim in claims:
+            entities.extend(self.extract_entities(claim["text"]))
+        for entity in dict.fromkeys(entities):
+            self._add_graph_evidence(entity, evidence, seen)
+        for claim in claims:
+            self._add_search_evidence(claim["text"], search_func, evidence, seen)
+        return evidence
+
+    def _add_graph_evidence(
+        self, entity: str, evidence: EvidenceIndex, seen: set[str]
+    ) -> None:
+        try:
+            nodes = graph_traversal_retriever.retrieve(
+                entity,
+                depth=2,
+                limit=MAX_GRAPH_RECORDS,
+                scenario_id=self.scenario_id,
+            )
+            for node in nodes:
+                properties = node.get("properties") or {}
+                text = properties.get("message") or node.get("name")
+                # Neo4j ids and vector ids differ, so match copies by text.
+                key = str(properties.get("message") or node.get("id"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                evidence.add_node(
+                    node,
+                    {
+                        "id": properties.get("id") or node.get("id"),
+                        "label": node.get("type", "node"),
+                        "name": node.get("name"),
+                        "text": text,
+                        "hop_distance": node.get("hop_distance"),
+                        "sources": ["graph"],
+                    },
+                )
+        except (
+            *NEO4J_CONNECTION_ERRORS,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+        ) as exc:
+            self._record_evidence_error("graph lookup", exc)
+
+    def _add_search_evidence(
         self,
         claim: str,
         search_func: ClaimSearchFunc,
-    ) -> list[dict[str, Any]]:
-        evidence_candidates = []
+        evidence: EvidenceIndex,
+        seen: set[str],
+    ) -> None:
         try:
             payload = GraphRAGSearchPayload(
-                query=claim, depth=2, method="hybrid", scenario_id=self.scenario_id
+                query=claim, depth=2, method="vector", scenario_id=self.scenario_id
             )
-            search_res = search_func(payload, method="hybrid")
-            evidence_candidates.extend(
-                item
-                for item in (search_res.get("results", []) or [])
-                if float(item.get("score", 0.0)) > MIN_SEMANTIC_EVIDENCE_SCORE
-            )
-        except (ValueError, KeyError, TypeError, RuntimeError):
-            pass
-
-        entities = self.extract_entities(claim)
-        for entity in entities[:3]:
-            try:
-                traversal = graph_traversal_retriever.retrieve(entity, depth=2, limit=8)
-                for item in traversal:
-                    evidence_candidates.append(
-                        {
-                            "id": item.get("id"),
-                            "label": item.get("type", "node"),
-                            "type": item.get("type", "node"),
-                            "name": item.get("name"),
-                            "score": 0.6 if item.get("hop_distance", 0) > 2 else 0.75,
-                            "hop_distance": item.get("hop_distance"),
-                            "sources": ["graph"],
-                        }
-                    )
-            except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
-                continue
-
-        unique = {}
-        deduped = []
-        for item in evidence_candidates:
-            item_id = item.get("id") or item.get("name")
-            if not item_id or item_id in unique:
-                continue
-            unique[item_id] = True
-            deduped.append(item)
-        return deduped
-
-    def _aggregate_evidence_metrics(
-        self, evidence: list[dict[str, Any]]
-    ) -> tuple[float, int | None, float, list[dict[str, Any]]]:
-        """Aggregate scores, hop distances, and reliability from evidence list."""
-        best_score = 0.0
-        best_evidence = []
-        min_hop_distance = None
-        total_reliability = 0.0
-        reliability_count = 0
-
-        for result in evidence[:5]:
-            score = float(result.get("score", 0.0))
-            best_score = max(best_score, score)
-            hop_distance = result.get("hop_distance")
-            if hop_distance is not None:
-                min_hop_distance = (
-                    hop_distance
-                    if min_hop_distance is None
-                    else min(min_hop_distance, hop_distance)
+            for item in search_func(payload, method="vector").get("results") or []:
+                text = str(item.get("detail") or "")
+                if not text or text in seen:
+                    continue
+                label = str(item.get("label", "evidence")).lower()
+                if label == "metric" and not is_measurement(text):
+                    continue  # a summary, possibly of simulated values
+                seen.add(text)
+                evidence.add_text(
+                    text,
+                    {
+                        "id": item.get("id"),
+                        "label": label,
+                        "name": item.get("name"),
+                        "text": text,
+                        "hop_distance": item.get("hop_distance"),
+                        "sources": item.get("sources", ["vector"]),
+                    },
                 )
-            label = str(result.get("label", result.get("type", "unknown"))).lower()
-            reliability = SOURCE_RELIABILITY.get(label, 0.60)
-            total_reliability += reliability
-            reliability_count += 1
-
-            best_evidence.append(
-                {
-                    "label": label,
-                    "name": result.get("name"),
-                    "score": round(score, 3),
-                    "hop_distance": hop_distance,
-                    "sources": result.get("sources", []),
-                }
-            )
-
-        avg_reliability = (
-            (total_reliability / reliability_count) if reliability_count else 0.0
-        )
-        return best_score, min_hop_distance, avg_reliability, best_evidence
-
-    def _score_claim(
-        self, evidence: list[dict[str, Any]]
-    ) -> tuple[float, list[dict[str, Any]]]:
-        if not evidence:
-            return 0.0, []
-
-        best_score, min_hop_distance, avg_reliability, best_evidence = (
-            self._aggregate_evidence_metrics(evidence)
-        )
-
-        # hop_distance is None when evidence came from semantic search with no
-        # path back into the graph. That is absent provenance, not zero hops, so
-        # it must not earn the proximity term. Treating None as min_hop=0 gave
-        # full graph credit to 29.5% of claims that retrieved anything (batch 1,
-        # 607 claims) and floored every score near 0.485, leaving the 0.50
-        # threshold to adjudicate 1 claim in 616.
-        if min_hop_distance is None:
-            proximity = 0.0
-            penalty = 0.0
-        else:
-            proximity = 1.0 / (1.0 + min_hop_distance)
-            penalty = self.penalty_weight * (min_hop_distance * 0.05)
-
-        trust_score = (
-            self.semantic_weight * best_score
-            + self.graph_weight * proximity
-            + self.reliability_weight * avg_reliability
-            - penalty
-        )
-        trust_score = max(0.0, min(1.0, trust_score))
-
-        sorted_evidence = sorted(
-            best_evidence,
-            key=lambda item: item.get("score", 0.0),
-            reverse=True,
-        )[:3]
-
-        return trust_score, sorted_evidence
+        except (ValueError, KeyError, TypeError, RuntimeError, HTTPException) as exc:
+            self._record_evidence_error("search", exc)

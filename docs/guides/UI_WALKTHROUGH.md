@@ -462,10 +462,10 @@ Present on every page, rendered by `app.js`.
 
 ## What the published research used
 
-The evaluation in `experiment-1-benchmark/` was produced by `cloudgraph report` and the
-analysis scripts driving the same API this UI calls — **not** by clicking
+The evaluation in `experiment-1-benchmark/` was produced by
+`scripts/trace_scenario.py`, which calls the same modules as this UI — **not** by clicking
 through these screens. Setup: provider `meta`, model
-`muse-spark-1.2-contributor`, temperature 0.8, 6 RCAEval RE2 scenarios,
+`muse-spark-1.2-contributor`, temperature 0.8, 18 RCAEval RE2 scenarios,
 1,057 LLM calls across 54 runs.
 
 The screens worth showing in a demo are the **Topology Map** (§1), the

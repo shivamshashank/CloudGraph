@@ -55,6 +55,10 @@ the evidence store?*
 
 ### 1.1 The flow
 
+> **This describes the published runs.** Since December 2026 GPCS compares each
+> claim with the recorded evidence instead, and self-consistency also requires the
+> repeated claim to agree. See [the current check](design/GPCS_DESIGN.md#0-the-current-check).
+
 ```mermaid
 flowchart TD
     A["One claim<br/>'Pod ts-order-service has Failed'"] --> B["Semantic search<br/>Qdrant, scoped to this scenario"]
@@ -387,6 +391,10 @@ DEFAULT_TEMPERATURE            = 0.8
 RECURRENCE_SIMILARITY_THRESHOLD = 0.8
 unsupported when recurrence     < 0.5
 ```
+
+Since December 2026, similar wording is not enough: the repeated claim must also
+agree on service, metric, direction, numbers and negation. Before that, "caused"
+and "did not cause" (similarity 0.96) counted as the same claim.
 
 With two other generations, recurrence can only ever be `0.0`, `0.5` or `1.0`.
 

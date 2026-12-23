@@ -17,6 +17,86 @@ claim instead of an assertion.
 the codebase (`hybrid_ranker.py`'s distance-decay scoring, `graph_traversal.py`'s
 hop-distance retrieval, `semantic_store.py`'s embedding search) repurposed
 for claim verification instead of evidence retrieval.
+>
+> **Replaced in December 2026.** The weighted formula below produced the
+> published results, but it never compared a claim with the evidence. The code
+> now uses the check described in the next section. The rest of this document is
+> kept as the original design.
+
+## 0. The current check
+
+Code: [`claim_verifier.py`](../../services/api/app/research/claim_verifier.py),
+used by [`gpcs.py`](../../services/api/app/research/gpcs.py). It calls no LLM and
+has no weights.
+
+GPCS gathers the records for the incident (a graph walk from the investigated
+pod and from any resource the claim names, plus vector search). It then reads the
+service, metric, direction, numbers and negation out of the claim and compares
+them with each record.
+
+| Verdict | Meaning | `trust_score` |
+|---|---|---|
+| `supported` | Every part of the claim matches a record | 1.0 |
+| `contradicted` | A record about the same thing says otherwise | 0.0 |
+| `not_enough_evidence` | No record covers it, or the wording was not understood | 0.5 |
+
+`unsupported` is true for the last two. `trust_score` only restates the verdict;
+it is not a probability.
+
+- **Numbers** match if they agree at the precision the claim uses.
+- **Direction** means a rise or fall of at least 10%.
+- **Cause claims** ("CPU saturation caused the failure") are never supported. The
+  records show what changed, not why. They are contradicted if the blamed resource
+  did not rise, and otherwise get `not_enough_evidence`. The reason shows how much
+  the resource changed.
+- **Strain claims** that name no cause ("carts experienced CPU exhaustion") are
+  supported if that resource rose at least 1.5 times and more than the pod's other
+  recorded resources.
+
+### Results on the published claims
+
+The rules were adjusted on nine scenarios and tested on the other nine. No LLM
+was called. Reproduce with `services/api/scripts/evaluate_verifiers.py`.
+
+**Quoted values, nine held-out scenarios.** A claim that repeats a recorded
+before/after pair is true. The false copies have one fact changed.
+
+| Accepted | True | Values swapped | Wrong number | Opposite direction | Wrong service |
+|---|---|---|---|---|---|
+| GPCS, new | 85/101 | 0/101 | 0/96 | 0/90 | 0/66 |
+| Self-consistency, new | 69/101 | 0/101 | 2/96 | 5/90 | 1/66 |
+| Self-consistency, old rule | 72/101 | 72/101 | 69/96 | 60/90 | 8/66 |
+| Baseline: similar to a record | 90/101 | 89/101 | 82/96 | 77/90 | 62/66 |
+| Baseline: names the service | 56/101 | 56/101 | 52/96 | 50/90 | 0/66 |
+
+**Causes, same scenarios.** Claims labelled against the injected fault.
+
+| Accepted | Correct causes | Wrong causes |
+|---|---|---|
+| GPCS, new | 0/13 | 0/43 |
+| GPCS, first version of the new check | 1/13 | 9/43 |
+| GPCS, published | 2/13 | 4/43 |
+| Self-consistency, new | 5/13 | 18/43 |
+| Self-consistency, published | 5/13 | 19/43 |
+| Baseline: names the service | 4/13 | 14/43 |
+
+### What this does and does not show
+
+- The new check catches misquoted measurements. The old one could not.
+- **It does not judge root causes.** The first version supported the resource that
+  rose most, but that is often not the injected fault: a memory or socket fault can
+  also drive CPU up. That rule was removed after seeing the held-out result above,
+  so 0/43 is a design decision and not evidence of accuracy.
+- Self-consistency does not tell correct causes from wrong ones either.
+- About 85% of held-out claims get `not_enough_evidence`.
+- The quoted-value test suits GPCS, because the claims were chosen for quoting a
+  record, and the false copies are made by a script. It is not a measure of
+  accuracy on real LLM errors.
+- Only two held-out claims were `contradicted`, and both verdicts are wrong. One
+  misreads "more than doubled (~2.35x)", the other misreads "I/O starvation". The
+  rules for these were left alone, because fixing them would need new test data.
+- About 70 claims from all 18 scenarios were read before the split was made, so
+  the held-out half is not perfectly unseen.
 
 **Name:** Graph-Provenance Claim Scoring (GPCS). Use this name consistently
 in the dissertation, code, and docs: a named, specified mechanism is what

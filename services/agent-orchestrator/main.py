@@ -430,111 +430,70 @@ class OrchestratorHandler(http.server.BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+        except ValueError as exc:
+            self._send_json(400, {"status": "error", "error": f"invalid JSON: {exc}"})
+            return
 
-            pod_name = payload.get("pod_name", "unknown")
-            pod_status = payload.get("pod_status", "Unknown")
-            error_logs = payload.get("error_logs", [])
-
-            # Forward to investigation-engine
-            engine_res = requests.post(
-                f"{INVESTIGATION_ENGINE_URL}/analyze",
-                json={
-                    "pod_name": pod_name,
-                    "pod_status": pod_status,
-                    "error_logs": error_logs,
-                    "evidence_context": payload.get("evidence_context", []),
-                    "retrieval_context": payload.get("retrieval_context", {}),
-                    "llm_provider": payload.get("llm_provider"),
-                    "llm_api_key": payload.get("llm_api_key"),
-                    "llm_model": payload.get("llm_model"),
-                },
-                # 5 sequential specialists at up to 60s each is 300s worst case;
-                # this must clear that with margin.
-                timeout=360,
-            )
-
-            if engine_res.status_code == 200:
-                engine_data = engine_res.json()
-                agents = engine_data.get("agents", [])
-                consensus_res = ConsensusEngine.resolve_incident(
-                    agents,
-                    pod_name,
-                    pod_status,
-                    llm_config={
-                        "provider": payload.get("llm_provider"),
-                        "api_key": payload.get("llm_api_key"),
-                        "model": payload.get("llm_model"),
-                        "temperature": payload.get("llm_temperature", 0.1),
-                    },
-                )
-                self._send_json(
-                    200,
-                    {
-                        "status": "success",
-                        "service": "agent-orchestrator",
-                        "consensus": consensus_res,
-                    },
-                )
-        except (requests.RequestException, json.JSONDecodeError, ValueError) as exc:
-            # Local rule-based fallback when the engine is down.
-            fallback_agents = [
-                {
-                    "name": "monitoring",
-                    "finding": "Monitoring metrics unavailable.",
-                    "confidence": 0.5,
-                },
-                {
-                    "name": "logs",
-                    "finding": (
-                        f"Logs scanned directly. Category simulated "
-                        f"from status '{pod_status}'."
-                    ),
-                    "confidence": 0.7,
-                    "metadata": {
-                        "category": (
-                            "crash" if "crash" in pod_status.lower() else "general"
-                        )
-                    },
-                },
-                {
-                    "name": "deployments",
-                    "finding": "Git deployments commits log unreachable.",
-                    "confidence": 0.5,
-                },
-                {
-                    "name": "topology",
-                    "finding": "Downstream routing nodes unassessed.",
-                    "confidence": 0.5,
-                },
-                {
-                    "name": "security",
-                    "finding": "RBAC cluster authorization unassessed.",
-                    "confidence": 0.5,
-                },
-            ]
-            has_payload = "payload" in locals()
-            consensus_res = ConsensusEngine.resolve_incident(
-                fallback_agents,
-                pod_name,
-                pod_status,
-                llm_config={
-                    "provider": payload.get("llm_provider") if has_payload else None,
-                    "api_key": payload.get("llm_api_key") if has_payload else None,
-                    "model": payload.get("llm_model") if has_payload else None,
-                    "temperature": (
-                        payload.get("llm_temperature", 0.1) if has_payload else 0.1
-                    ),
-                },
-            )
+        pod_name = payload.get("pod_name", "unknown")
+        try:
+            agents = self._run_specialists(payload)
+        except (requests.RequestException, KeyError, ValueError) as exc:
+            # No specialist ran, so there is nothing to reach consensus on. This
+            # used to send placeholder findings to the LLM and return its answer
+            # labelled as a normal "llm" result.
             self._send_json(
-                200,
+                502,
                 {
-                    "status": "success",
+                    "status": "error",
                     "service": "agent-orchestrator",
-                    "note": f"Unreachable investigation-engine: {str(exc)}",
-                    "consensus": consensus_res,
+                    "error": f"investigation-engine failed: {exc}",
                 },
             )
+            return
+
+        consensus_res = ConsensusEngine.resolve_incident(
+            agents,
+            pod_name,
+            payload.get("pod_status", "Unknown"),
+            llm_config={
+                "provider": payload.get("llm_provider"),
+                "api_key": payload.get("llm_api_key"),
+                "model": payload.get("llm_model"),
+                "temperature": payload.get("llm_temperature", 0.1),
+            },
+        )
+        self._send_json(
+            200,
+            {
+                "status": "success",
+                "service": "agent-orchestrator",
+                "consensus": consensus_res,
+            },
+        )
+
+    @staticmethod
+    def _run_specialists(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Get the five specialists' findings, or raise."""
+        engine_res = requests.post(
+            f"{INVESTIGATION_ENGINE_URL}/analyze",
+            json={
+                "pod_name": payload.get("pod_name", "unknown"),
+                "pod_status": payload.get("pod_status", "Unknown"),
+                "error_logs": payload.get("error_logs", []),
+                "evidence_context": payload.get("evidence_context", []),
+                "retrieval_context": payload.get("retrieval_context", {}),
+                "direct_telemetry": payload.get("direct_telemetry", True),
+                "llm_provider": payload.get("llm_provider"),
+                "llm_api_key": payload.get("llm_api_key"),
+                "llm_model": payload.get("llm_model"),
+            },
+            # 5 sequential specialists at up to 60s each is 300s worst case;
+            # this must clear that with margin.
+            timeout=360,
+        )
+        if engine_res.status_code != 200:
+            raise ValueError(f"HTTP {engine_res.status_code}: {engine_res.text[:300]}")
+        return engine_res.json()["agents"]
 
 
 # Map HTTP handlers

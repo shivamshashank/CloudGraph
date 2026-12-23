@@ -62,9 +62,8 @@ sudo usermod -aG docker "$USER" && newgrp docker
 ```
 
 (No Python venv needed for `testing/intensive/`'s scripts — they only need
-stdlib-only `python3`. A venv IS needed for `testing/report/
-run_report_batched.sh` and `testing/verify/run_verification.sh` — see
-Step 10.)
+stdlib-only `python3`. A venv IS needed for
+`testing/verify/run_verification.sh`.)
 
 ---
 
@@ -219,72 +218,26 @@ testing/intensive/03_teardown_incidents.sh
 
 ## 10. Generate the research report (batched)
 
-Two ways to run this, same underlying logic either way — see
-`testing/README.md` for when to use which. This section covers the local-
-checkout path (`testing/report/run_report_batched.sh`), which needs a
-Python venv:
+Use the CLI. It works from any machine that can reach the API and saves each run
+to `~/.cloudgraph/reports/report-<timestamp>/`. The report job's state is in
+memory only, so run it in batches: a crash then costs one batch, not the run.
+
+Pilot first. `Claims scored:` should be **more than 0**. If everything is
+excluded, stop and diagnose before running the full benchmark.
 
 ```bash
-cd ~/CloudGraph/services/api
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+./cloudgraph report --limit 1 http://localhost:8080
 ```
 
-Then, from the repo root:
-
-```bash
-cd ~/CloudGraph
-NEO4J_PASSWORD=<password> testing/report/run_report_batched.sh http://localhost:8080
-```
-
-**Why batched, not one long run:** the report job's state is in-memory
-only, by design (`app/research/report_runner.py`'s own docstring) — a pod
-restart mid-run discards all progress, no resume. A real crash mid-run
-already cost 19/25 scenarios of progress once. Batching (default: 5
-batches of 5 scenarios) means a crash only costs the current batch, and
-`scripts/merge_reports.py` combines the batches into
-`experiment-1-benchmark/results/` automatically at the end.
-
-Pilot first, to verify the pipeline works before committing to the full
-run:
-
-```bash
-REPORT_TOTAL_SCENARIOS=1 REPORT_BATCH_SIZE=1 NEO4J_PASSWORD=<password> \
-  testing/report/run_report_batched.sh http://localhost:8080
-```
-
-Check the summary: `Claims scored:` should be **> 0**. If everything comes
-back excluded, stop and diagnose before running the full benchmark.
-
-Full run — the shipped result is an 18-scenario evaluation (54 runs, 1,057 LLM
-calls: 18 scenarios × 3 context conditions × up to 3 self-consistency samples ×
-5 specialists + 1 consensus each). It takes a long time; consider
-`tmux`/`screen` so it survives an SSH disconnect:
-
-```bash
-NEO4J_PASSWORD=<password> testing/report/run_report_batched.sh http://localhost:8080
-```
-
-Old single-shot behavior (no batching, not recommended given the crash
-risk above) is still available:
-
-```bash
-NEO4J_PASSWORD=<password> testing/report/run_report_batched.sh --full
-```
-
-Alternative — the primary, no-local-checkout path via the CLI directly
-(works from any machine that can reach the API, saves to
-`~/.cloudgraph/reports/report-<timestamp>/` per run):
+Then the full 18 scenarios:
 
 ```bash
 ./cloudgraph report --limit 5 --offset 0 http://localhost:8080
 ./cloudgraph report --limit 5 --offset 5 http://localhost:8080
-# ... --offset 10, 15, 20 ...
-# then merge the 5 saved report-<timestamp>/ directories:
-cd services/api && .venv/bin/python scripts/merge_reports.py \
-  ~/.cloudgraph/reports/report-A ~/.cloudgraph/reports/report-B ... \
-  --out ../../experiment-1-benchmark/results
+# ... then --offset 10 and 15
 ```
+
+There is no merge script in this repository: combine the saved batches yourself.
 
 ---
 
@@ -302,13 +255,9 @@ from the raw evidence — not merely that the report ran once. Exit code 1 means
 a published artefact has drifted from the logs it derives from. See
 `experiment-1-benchmark/README.md` for what the results actually say.
 
-**Not run by this step** (needs its own real LLM calls against a live
-cluster): the matched-compute control —
-
-```bash
-cd services/api
-.venv/bin/python scripts/run_matched_compute_control.py
-```
+**Not available:** the matched-compute control. Its scoring code exists
+(`generate_and_score_single_llm` in `app/research/self_consistency.py`), but
+there is no script in this repository that runs it.
 
 ---
 

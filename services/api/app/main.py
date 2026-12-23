@@ -26,6 +26,7 @@ from app.database.qdrant import qdrant_client
 from app.research.gcp import GraphConfidencePropagator
 from app.research.gpcs import GraphProvenanceClaimScorer
 from app.research.llm_settings import load_stored_llm_settings
+from app.research.self_consistency import failed_specialists
 from app.services.graphrag_search import graphrag_search
 from app.dependencies import semantic_store
 
@@ -256,7 +257,7 @@ def _propagate_confidence(pod_name: str) -> dict[str, float]:
         return {"root_cause": 0.0, "recommendation": 0.0}
 
 
-def _investigate_pod(
+def _investigate_pod(  # pylint: disable=too-many-locals
     pod: dict[str, Any],
     namespace: str,
     llm_provider: str | None = None,
@@ -322,6 +323,7 @@ def _investigate_pod(
                     "generation_source": rdata["consensus"].get(
                         "generation_source", "rule_based_fallback"
                     ),
+                    "failed_agents": failed_specialists(rdata["consensus"]),
                 }
     except (requests.RequestException, ValueError, KeyError):
         pass
@@ -349,18 +351,24 @@ def _investigate_pod(
         )
 
     gcp_res = _propagate_confidence(pod["name"])
-    claim_scoring = {"unsupported_claim_rate": 0.0, "claim_count": 0, "claims": []}
-
     try:
         claim_scoring = GraphProvenanceClaimScorer(
             llm_settings={
                 "provider": llm_provider or "",
                 "api_key": llm_api_key or "",
                 "model": llm_model or "",
-            }
+            },
+            subject=pod["name"],
         ).score_claims(analysis, graphrag_search)
-    except (ValueError, KeyError, TypeError, RuntimeError, HTTPException):
-        claim_scoring = {"unsupported_claim_rate": 0.0, "claim_count": 0, "claims": []}
+    except (ValueError, KeyError, TypeError, RuntimeError, HTTPException) as exc:
+        logger.warning("Claim scoring failed for %s: %s", pod["name"], exc)
+        # None, not 0.0: a crash is not "no unsupported claims".
+        claim_scoring = {
+            "unsupported_claim_rate": None,
+            "claim_count": 0,
+            "claims": [],
+            "errors": [f"claim scoring failed: {exc}"],
+        }
 
     incident_id = str(uuid.uuid4())
     neo4j_client.execute_query(
@@ -440,6 +448,7 @@ def _investigate_pod(
         "root_cause_confidence": gcp_res["root_cause"],
         "recommendation_confidence": gcp_res["recommendation"],
         "generation_source": analysis.get("generation_source", "rule_based_fallback"),
+        "failed_agents": analysis.get("failed_agents", []),
     }
 
 
@@ -559,7 +568,7 @@ def context_comparison(payload: GraphRAGSearchPayload):
         analysis = build_investigation_analysis(query, "Unknown", [])
         llm_settings = load_stored_llm_settings()
         claim_scoring = GraphProvenanceClaimScorer(
-            llm_settings=llm_settings
+            llm_settings=llm_settings, subject=query
         ).score_claims(analysis, graphrag_search)
 
         comparisons.append(
@@ -589,7 +598,8 @@ def context_comparison(payload: GraphRAGSearchPayload):
                     "retrieval_context": retrieval_context,
                     "claim_scoring": claim_scoring,
                 },
-                "unsupported": claim_scoring["unsupported_claim_rate"] > 0.4,
+                # "Not enough evidence" is common and is not a warning sign.
+                "unsupported": claim_scoring["contradicted_claim_rate"] > 0,
             }
         )
 
