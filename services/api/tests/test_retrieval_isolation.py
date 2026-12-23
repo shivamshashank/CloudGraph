@@ -12,6 +12,7 @@ and the GPCS scores together.
 These tests pin the three properties that make that impossible to repeat.
 """
 
+import contextlib
 import types
 
 import pytest
@@ -122,8 +123,9 @@ def test_teardown_runs_even_when_isolation_check_fails(monkeypatch):
     monkeypatch.setattr(
         report_runner, "teardown_benchmark_data", lambda: torn_down.append(True)
     )
-    monkeypatch.setattr(report_runner, "purge_semantic_store", lambda: 0)
-    monkeypatch.setattr(report_runner.qdrant_client, "ensure_collections", lambda: True)
+    monkeypatch.setattr(
+        report_runner, "evaluation_store", lambda: contextlib.nullcontext(0)
+    )
 
     def _raise(_scenario_id):
         raise seeding.SemanticStoreNotIsolatedError("residue")

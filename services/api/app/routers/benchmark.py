@@ -10,8 +10,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from neo4j.exceptions import Neo4jError, ServiceUnavailable
 from app.database.neo4j_client import neo4j_client
 from app.demo.datasets import load_scenarios
-from app.demo.seeding import seed_scenario_data, teardown_benchmark_data
+from app.demo.seeding import (
+    SemanticStoreNotIsolatedError,
+    evaluation_store,
+    seed_scenario_data,
+    teardown_benchmark_data,
+)
 from app.research.evaluation import evaluate_scenario
+from app.services.semantic_store import EvidenceUnavailableError
 
 router = APIRouter()
 
@@ -343,9 +349,20 @@ def run_benchmark():
     )
     teardown_benchmark_data()
 
-    results = _evaluate_scenarios_and_baselines(
-        scenarios, baselines_to_eval, execution_logs
-    )
+    # Same rule as the report: evaluation evidence never touches the live
+    # collection, and a storage failure stops the run instead of scoring it.
+    try:
+        with evaluation_store():
+            try:
+                results = _evaluate_scenarios_and_baselines(
+                    scenarios, baselines_to_eval, execution_logs
+                )
+            finally:
+                teardown_benchmark_data()
+    except (EvidenceUnavailableError, SemanticStoreNotIsolatedError) as exc:
+        raise HTTPException(
+            status_code=503, detail=f"benchmark stopped: {exc}"
+        ) from exc
 
     # Aggregate overall statistics for each baseline
     baselines_results = _aggregate_benchmark_results(

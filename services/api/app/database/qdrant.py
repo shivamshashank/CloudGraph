@@ -125,20 +125,30 @@ class QdrantClientWrapper:
             logger.info("Created Qdrant collection %s", collection_name)
         self._known_collections.add(collection_name)
 
-    def search(
+    def search(  # pylint: disable=too-many-arguments
         self,
         query_vector: Sequence[float],
         *,
         collection_name: str = "evidence",
         limit: int = 10,
         query_filter: Any = None,
+        raise_on_error: bool = False,
     ) -> list[Any]:
-        """Return nearest points, or an empty list whenever Qdrant is offline."""
+        """Return nearest points, or an empty list whenever Qdrant is offline.
+
+        raise_on_error makes a failure an exception instead, so evaluation runs
+        can tell "no match" from "the search did not work".
+        """
         if not self.connect():
+            if raise_on_error:
+                raise ConnectionError("Qdrant is unavailable")
             return []
 
         try:
-            self._ensure_collection(collection_name)
+            # Creating a missing collection here would turn an error into "no
+            # match", which raise_on_error exists to prevent.
+            if not raise_on_error:
+                self._ensure_collection(collection_name)
             response = self.client.query_points(
                 collection_name=collection_name,
                 query=list(query_vector),
@@ -147,9 +157,11 @@ class QdrantClientWrapper:
             )
             return list(response.points)
         except QDRANT_ERRORS as exc:
-            logger.warning("Qdrant search failed; returning no vector results: %s", exc)
             self._known_collections.discard(collection_name)
             self.client = None
+            if raise_on_error:
+                raise
+            logger.warning("Qdrant search failed; returning no vector results: %s", exc)
             return []
 
     def upsert(

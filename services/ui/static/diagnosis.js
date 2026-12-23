@@ -58,7 +58,9 @@ document.addEventListener("DOMContentLoaded", () => {
         window.CloudGraph.fetchGraph();
 
         const usedFallback = data.results.some(
-          (r) => r.generation_source && r.generation_source !== "llm",
+          (r) =>
+            (r.generation_source && r.generation_source !== "llm") ||
+            (Array.isArray(r.failed_agents) && r.failed_agents.length > 0),
         );
         if (usedFallback && typeof window.CloudGraph.showToast === "function") {
           window.CloudGraph.showToast(
@@ -143,21 +145,31 @@ document.addEventListener("DOMContentLoaded", () => {
               .join("")
           : '<div class="evidence-item"><div class="evidence-item-title">No graph evidence returned yet</div><div class="evidence-item-detail">The current topology does not have additional evidence for this incident.</div></div>';
 
+      const verdictLabels = {
+        supported: "Supported",
+        contradicted: "Contradicted",
+        not_enough_evidence: "Not enough evidence",
+      };
+      const claimStateClasses = {
+        supported: "claim-card-supported",
+        contradicted: "claim-card-unsupported",
+      };
       const claimsHtml =
-        res.claim_scoring && Array.isArray(res.claim_scoring.claims)
-          ? res.claim_scoring.claims
-              .map((claim) => {
-                const claimStateClass = claim.unsupported
-                  ? "claim-card-unsupported"
-                  : "claim-card-supported";
-                return `
+        res.claim_scoring && res.claim_scoring.unsupported_claim_rate === null
+          ? "<div class='empty-state'><p>Claim scoring failed, so these findings are unchecked.</p></div>"
+          : res.claim_scoring && Array.isArray(res.claim_scoring.claims)
+            ? res.claim_scoring.claims
+                .map((claim) => {
+                  const claimStateClass =
+                    claimStateClasses[claim.verdict] || "";
+                  return `
                     <div class="claim-card ${claimStateClass}">
                         <div class="claim-card-title">${escapeHtml(claim.text)}</div>
                         <div class="claim-card-meta">
                             <span class="claim-pill">${escapeHtml(claim.claim_type)}</span>
-                            <span class="claim-pill">Score ${escapeHtml(claim.trust_score)}</span>
-                            ${claim.unsupported ? '<span class="claim-pill claim-pill-warning">Unsupported</span>' : ""}
+                            <span class="claim-pill ${claim.verdict === "contradicted" ? "claim-pill-warning" : ""}">${escapeHtml(verdictLabels[claim.verdict] || claim.verdict)}</span>
                         </div>
+                        <div class="claim-support-detail">${escapeHtml(claim.reason)}</div>
                         <div class="claim-card-support">
                             ${
                               Array.isArray(claim.supporting_evidence) &&
@@ -167,19 +179,19 @@ document.addEventListener("DOMContentLoaded", () => {
                                       (evidence) => `
                                     <div class="claim-support-item">
                                         <span class="claim-support-label">${escapeHtml(evidence.label)}</span>
-                                        <span class="claim-support-detail">Score ${escapeHtml(evidence.score)} • hop ${escapeHtml(evidence.hop_distance)}</span>
+                                        <span class="claim-support-detail">${escapeHtml(evidence.text || evidence.name)}</span>
                                     </div>
                                 `,
                                     )
                                     .join("")
-                                : '<div class="claim-support-empty">No provenance evidence found.</div>'
+                                : '<div class="claim-support-empty">No matching record.</div>'
                             }
                         </div>
                     </div>
                 `;
-              })
-              .join("")
-          : "<div class='empty-state'><p>No claim provenance available.</p></div>";
+                })
+                .join("")
+            : "<div class='empty-state'><p>No claim provenance available.</p></div>";
 
       const rcConf = res.root_cause_confidence
         ? Math.round(res.root_cause_confidence * 100)

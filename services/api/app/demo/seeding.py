@@ -3,11 +3,13 @@
 Covers both Neo4j graph nodes and Qdrant dense-vector documents.
 """
 
-import hashlib
 import logging
+import os
 import re
+import tempfile
 import uuid
-from typing import Any, Dict, Optional, Tuple
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, Optional, Tuple
 
 from qdrant_client.models import (
     FieldCondition,
@@ -18,47 +20,16 @@ from qdrant_client.models import (
 )
 
 from app.database.neo4j_client import NEO4J_CONNECTION_ERRORS, neo4j_client
-from app.database.qdrant import qdrant_client
+from app.database.qdrant import QDRANT_ERRORS, qdrant_client
 from app.demo.datasets import scenario_incident_time
 from app.dependencies import semantic_store
+from app.services.semantic_store import EvidenceUnavailableError
 
 logger = logging.getLogger(__name__)
 
 # Spacing between seeded log lines. Against the ranker's one-hour half-life,
 # 60s gives a real but not exaggerated recency spread.
 LOG_INTERVAL_SECONDS = 60
-
-# The seeded Commit predates its incident by 3-10 days rather than sharing its
-# timestamp.
-#
-# Why: RCAEval faults are chaos-injected. No deployment change occurs in any
-# scenario, so a commit stamped at incident_time whose message names the faulted
-# service's *configuration* is a fabricated causal attractor -- and an effective
-# one. Once retrieval delivery was fixed, the raw condition blamed this node in
-# 2/2 pilot scenarios ("Config-Induced CPU Exhaustion", "faulty config
-# rollout") and the recommendation led with a rollback of that commit, an
-# action that would do nothing. Because the template is identical for every
-# scenario, that confound would have applied uniformly across all of them.
-#
-# Dating it outside the incident window makes it temporally falsifiable from the
-# graph itself, and drops the hybrid ranker's recency term for it from 1.0
-# (age 0) to ~0. The offset is derived from a stable digest of the scenario id,
-# so it varies per scenario, is reproducible across processes, and does not
-# depend on PYTHONHASHSEED.
-COMMIT_MIN_AGE_DAYS = 3
-COMMIT_MAX_AGE_DAYS = 10
-COMMIT_MESSAGE = "routine dependency and manifest refresh"
-
-
-def _commit_age_seconds(scenario_id: str) -> int:
-    """Deterministic per-scenario commit age, in [COMMIT_MIN_AGE_DAYS,
-    COMMIT_MAX_AGE_DAYS] days. Uses sha256 rather than hash() because the
-    built-in is salted per process and would make seeding irreproducible."""
-    span = COMMIT_MAX_AGE_DAYS - COMMIT_MIN_AGE_DAYS + 1
-    digest = hashlib.sha256(scenario_id.encode("utf-8")).digest()
-    days = COMMIT_MIN_AGE_DAYS + (int.from_bytes(digest[:4], "big") % span)
-    return days * 86400
-
 
 # Prometheus-style names for the metric keys RCAEval emits, used only to label
 # the seeded node. The value and text always come from the scenario's telemetry.
@@ -111,10 +82,9 @@ def _observed_target_metric(
     return best
 
 
-# Seeding one scenario means writing Pod, Service, Deployment, Node, Commit,
-# Log and Metric records that must share the same ids and timestamps, so the
-# locals are the shared state of a single transaction rather than separable
-# steps. Splitting it would pass the arguments around instead.
+# Seeding one scenario writes Pod, Service, Log and Metric records that must
+# share the same ids and timestamps, so the locals are the shared state of a
+# single transaction rather than separable steps.
 def seed_scenario_data(scenario: Dict[str, Any]) -> None:
     # pylint: disable=too-many-locals
     """Seed Neo4j graph nodes and Qdrant semantic vectors for a benchmark
@@ -124,15 +94,20 @@ def seed_scenario_data(scenario: Dict[str, Any]) -> None:
     evidence an investigation would actually retrieve — never
     `ground_truth_claims`, which is the held-out answer key used only for
     scoring extracted claims after the fact. Conflating the two is a
-    data-leakage bug: see `rcaeval_dataset.py`'s module docstring and
-    the module docstring in `rcaeval_dataset.py`.
+    data-leakage bug: see `rcaeval_dataset.py`'s module docstring.
+
+    Only facts present in the dataset are written. RCAEval records no pod
+    status, deployment, host node, commit or log level, so none is seeded:
+    agents quoted the invented ones back as causes ("Pod Failed", "Deployment
+    Degraded", a commit rollback) and scoring then found them "supported".
+
+    In strict mode (see evaluation_store) a seeding failure raises.
     """
     scenario_id = scenario["id"]
     target_service = scenario["target_service"]
     target_entity = scenario["target_entity"]
     symptoms = scenario["observed_symptoms"]
     incident_time = scenario_incident_time(scenario)
-    node_name = scenario.get("node_name", "node-worker-01")
 
     # The seeded Metric is derived from the scenario's OWN observed telemetry,
     # never from a hardcoded template and never from the ground-truth label.
@@ -165,67 +140,23 @@ def seed_scenario_data(scenario: Dict[str, Any]) -> None:
         metric_name = metric_value = metric_text = None
 
     # 1. Seed Neo4j properties
+    if semantic_store.strict:
+        _require_graph()
     if neo4j_client.driver:
         try:
-            # Create Pod, Service, Deployment, Node
             neo4j_client.execute_query(
                 """
-                MERGE (p:Pod {name: $pod_name})
-                SET p.status = 'Failed',
-                    p.nodeName = $node_name,
-                    p.is_benchmark = true,
-                    p.scenario_id = $scenario_id,
+                MERGE (p:Pod {name: $pod_name, scenario_id: $scenario_id})
+                SET p.is_benchmark = true,
                     p.id = $pod_name
-                MERGE (s:Service {name: $svc_name})
+                MERGE (s:Service {name: $svc_name, scenario_id: $scenario_id})
                 SET s.is_benchmark = true,
-                    s.scenario_id = $scenario_id,
                     s.id = $svc_name
-                MERGE (n:Node {name: $node_name})
-                SET n.status = 'Ready',
-                    n.is_benchmark = true,
-                    n.scenario_id = $scenario_id,
-                    n.id = $node_name
-                MERGE (d:Deployment {name: $deploy_name})
-                SET d.status = 'Degraded',
-                    d.is_benchmark = true,
-                    d.scenario_id = $scenario_id,
-                    d.id = $deploy_name
-
                 MERGE (p)-[:BELONGS_TO {is_benchmark: true}]->(s)
-                MERGE (p)-[:RUNS_ON {is_benchmark: true}]->(n)
-                MERGE (d)-[:MANAGES {is_benchmark: true}]->(p)
                 """,
                 {
                     "pod_name": target_entity,
                     "svc_name": target_service,
-                    "deploy_name": f"{target_service}-deploy",
-                    "scenario_id": scenario_id,
-                    "node_name": node_name,
-                },
-            )
-
-            # Commit message names neither the root cause nor the faulted
-            # service, and the node carries an explicit timestamp days before
-            # the incident so its irrelevance is checkable from the graph
-            # rather than assumed. See COMMIT_MIN_AGE_DAYS.
-            commit_time = incident_time - _commit_age_seconds(scenario_id)
-            neo4j_client.execute_query(
-                """
-                MERGE (c:Commit {sha: $commit_sha})
-                SET c.message = $commit_msg,
-                    c.timestamp = $commit_time,
-                    c.is_benchmark = true,
-                    c.scenario_id = $scenario_id,
-                    c.id = $commit_sha
-                WITH c
-                MATCH (d:Deployment {name: $deploy_name})
-                MERGE (c)-[:TRIGGERED_BY {is_benchmark: true}]->(d)
-                """,
-                {
-                    "commit_sha": f"sha-{scenario_id}",
-                    "commit_msg": COMMIT_MESSAGE,
-                    "commit_time": commit_time,
-                    "deploy_name": f"{target_service}-deploy",
                     "scenario_id": scenario_id,
                 },
             )
@@ -237,11 +168,10 @@ def seed_scenario_data(scenario: Dict[str, Any]) -> None:
                 age = (len(symptoms) - 1 - idx) * LOG_INTERVAL_SECONDS
                 neo4j_client.execute_query(
                     """
-                    MATCH (p:Pod {name: $pod_name})
+                    MATCH (p:Pod {name: $pod_name, scenario_id: $scenario_id})
                     CREATE (l:Log {
                         id: $log_id,
                         message: $message,
-                        level: 'ERROR',
                         timestamp: $timestamp,
                         is_benchmark: true,
                         scenario_id: $scenario_id
@@ -262,7 +192,7 @@ def seed_scenario_data(scenario: Dict[str, Any]) -> None:
             if metric_name is not None:
                 neo4j_client.execute_query(
                     """
-                MATCH (p:Pod {name: $pod_name})
+                MATCH (p:Pod {name: $pod_name, scenario_id: $scenario_id})
                 CREATE (m:Metric {
                     id: $metric_id,
                     name: $metric_name,
@@ -283,28 +213,15 @@ def seed_scenario_data(scenario: Dict[str, Any]) -> None:
                     },
                 )
             logger.info("Successfully seeded Neo4j for scenario %s", scenario_id)
-        except (RuntimeError, OSError) as exc:
+        except NEO4J_CONNECTION_ERRORS as exc:
+            if semantic_store.strict:
+                raise EvidenceUnavailableError(
+                    f"could not seed the graph for {scenario_id}: {exc}"
+                ) from exc
             logger.error("Failed to seed Neo4j for scenario %s: %s", scenario_id, exc)
 
     # 2. Seed Qdrant Vector Store and local fallback cache
     try:
-        # Index Commit — same message and same pre-incident timestamp as the
-        # Neo4j node. The timestamp must match: stamping the vector copy at
-        # incident_time (as this did) gave the hybrid ranker's recency term its
-        # maximum value for the one item guaranteed to be causally irrelevant.
-        commit_time = incident_time - _commit_age_seconds(scenario_id)
-        semantic_store.index_document(
-            doc_id=f"commit-{scenario_id}",
-            text=f"Git revision commit sha-{scenario_id} {COMMIT_MESSAGE}",
-            metadata={
-                "is_benchmark": True,
-                "scenario_id": scenario_id,
-                "label": "Commit",
-                "name": f"commit-{scenario_id}",
-                "timestamp": commit_time,
-            },
-        )
-
         # Index logs from observed symptoms, not ground truth (module docstring).
         for idx, symptom in enumerate(symptoms):
             age = (len(symptoms) - 1 - idx) * LOG_INTERVAL_SECONDS
@@ -348,6 +265,8 @@ def seed_scenario_data(scenario: Dict[str, Any]) -> None:
             "Successfully indexed vector documents for scenario %s", scenario_id
         )
     except (RuntimeError, OSError, ValueError) as exc:
+        if semantic_store.strict:
+            raise
         logger.error("Failed to seed Qdrant for scenario %s: %s", scenario_id, exc)
 
 
@@ -480,9 +399,49 @@ def purge_semantic_store() -> int:
             before,
             after,
         )
-    except (RuntimeError, OSError, ValueError) as exc:
-        logger.error("Failed to purge evaluation collection %s: %s", collection, exc)
+    except QDRANT_ERRORS as exc:
+        raise SemanticStoreNotIsolatedError(
+            f"could not purge evaluation collection {collection}: {exc}"
+        ) from exc
     return removed
+
+
+def _require_graph() -> None:
+    """Raise unless Neo4j answers a query."""
+    try:
+        neo4j_client.execute_query("RETURN 1 AS ok")
+    except NEO4J_CONNECTION_ERRORS as exc:
+        raise EvidenceUnavailableError(f"Neo4j is unavailable: {exc}") from exc
+
+
+@contextmanager
+def evaluation_store() -> Iterator[int]:
+    """Point the shared evidence store at an empty evaluation collection.
+
+    Inside the block, evidence is written to and read from the evaluation
+    collection only, and any storage or search failure raises. The previous
+    settings and local documents are restored afterwards, so a run neither
+    deletes nor redirects the live application's evidence.
+
+    Yields the number of leftover points removed before the run.
+    """
+    saved = {
+        name: getattr(semantic_store, name)
+        for name in ("collection_name", "strict", "storage_path", "documents")
+    }
+    with tempfile.TemporaryDirectory(prefix="cloudgraph-eval-") as folder:
+        semantic_store.collection_name = qdrant_client.eval_collection_name
+        semantic_store.strict = True
+        semantic_store.storage_path = os.path.join(folder, "store.json")
+        semantic_store.documents = []
+        try:
+            _require_graph()
+            if not qdrant_client.ensure_collections():
+                raise EvidenceUnavailableError("Qdrant is unavailable")
+            yield purge_semantic_store()
+        finally:
+            for name, value in saved.items():
+                setattr(semantic_store, name, value)
 
 
 def assert_semantic_store_isolated(scenario_id: str) -> None:
@@ -495,31 +454,35 @@ def assert_semantic_store_isolated(scenario_id: str) -> None:
     inspecting request logs. Losing a run to a loud failure is far cheaper
     than publishing a quiet one.
     """
+    # Check the collection evidence is actually written to. This used to check
+    # eval_collection_name; runs that wrote to another collection passed by
+    # inspecting an empty one.
+    collection = semantic_store.collection_name
     if not qdrant_client.connect():
-        return
-
-    foreign = 0
-    for collection in (qdrant_client.eval_collection_name,):
-        try:
-            records, _ = qdrant_client.client.scroll(
-                collection_name=collection,
-                scroll_filter=Filter(
-                    must_not=[
-                        FieldCondition(
-                            key="scenario_id", match=MatchValue(value=scenario_id)
-                        )
-                    ]
-                ),
-                limit=1,
-                with_payload=False,
-            )
-            foreign += len(records)
-        except (RuntimeError, OSError, ValueError) as exc:
-            logger.error("Could not verify isolation of %s: %s", collection, exc)
+        raise SemanticStoreNotIsolatedError(
+            f"could not verify isolation for {scenario_id}: Qdrant is unavailable"
+        )
+    try:
+        foreign, _ = qdrant_client.client.scroll(
+            collection_name=collection,
+            scroll_filter=Filter(
+                must_not=[
+                    FieldCondition(
+                        key="scenario_id", match=MatchValue(value=scenario_id)
+                    )
+                ]
+            ),
+            limit=1,
+            with_payload=False,
+        )
+    except QDRANT_ERRORS as exc:
+        raise SemanticStoreNotIsolatedError(
+            f"could not verify isolation of {collection} for {scenario_id}: {exc}"
+        ) from exc
 
     if foreign:
         raise SemanticStoreNotIsolatedError(
-            f"vector store holds evidence not belonging to {scenario_id}; "
+            f"vector store {collection} holds evidence not belonging to {scenario_id}; "
             "every retrieval condition would be contaminated. Purge the "
             "store (app.demo.seeding.purge_semantic_store) and re-run."
         )

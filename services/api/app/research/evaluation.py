@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
-from app.database.neo4j_client import neo4j_client
+from app.database.neo4j_client import NEO4J_CONNECTION_ERRORS, neo4j_client
 from app.demo.datasets import DEFAULT_INCIDENT_TIME, scenario_incident_time
 from app.dependencies import semantic_store
 from app.retrieval.graph_traversal import graph_traversal_retriever
@@ -15,8 +15,9 @@ from app.retrieval.hybrid_ranker import hybrid_ranker
 from app.research.gcp import GraphConfidencePropagator
 from app.research.gpcs import GraphProvenanceClaimScorer
 from app.research.llm_settings import load_stored_llm_settings
-from app.research.self_consistency import _retrieval_envelope
+from app.research.self_consistency import build_incident_request, failed_specialists
 from app.services.graphrag_search import graphrag_search
+from app.services.semantic_store import EvidenceUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,13 @@ class OrchestratorUnavailableError(RuntimeError):
     (scenario, baseline) pair from aggregate metrics rather than
     substitute synthetic data — never silently backfill with the
     scenario's own ground truth."""
+
+
+def _retrieval_failed(step: str, exc: Exception) -> None:
+    """Raise during an evaluation run; otherwise log and carry on."""
+    if semantic_store.strict:
+        raise EvidenceUnavailableError(f"{step} failed: {exc}") from exc
+    logger.error("%s failed: %s", step, exc)
 
 
 def run_keyword_search(
@@ -46,7 +54,7 @@ def run_keyword_search(
     overlapping run would have leaked silently. Scoping it here makes the
     guarantee local to the query.
     """
-    if not neo4j_client.driver:
+    if not neo4j_client.driver and not semantic_store.strict:
         return []
     try:
         raw_results = neo4j_client.execute_query(
@@ -73,8 +81,8 @@ def run_keyword_search(
             {"query": query, "scenario_id": scenario_id},
         )
         return raw_results
-    except (RuntimeError, OSError) as exc:
-        logger.error("Keyword Neo4j query failed: %s", exc)
+    except NEO4J_CONNECTION_ERRORS as exc:
+        _retrieval_failed("Keyword Neo4j query", exc)
         return []
 
 
@@ -85,7 +93,7 @@ def run_vector_search(
     try:
         return semantic_store.search(query, limit=5, scenario_id=scenario_id)
     except (RuntimeError, ValueError) as exc:
-        logger.error("Vector search failed: %s", exc)
+        _retrieval_failed("Vector search", exc)
         return []
 
 
@@ -112,7 +120,7 @@ def run_raw_context_search(
     to hit this ceiling.
     """
     raw_results: List[Dict[str, Any]] = []
-    if neo4j_client.driver:
+    if neo4j_client.driver or semantic_store.strict:
         try:
             records = neo4j_client.execute_query(
                 """
@@ -131,20 +139,14 @@ def run_raw_context_search(
                     {
                         "id": record.get("id"),
                         "labels": labels,
-                        "properties": {
-                            **(dict(record.get("properties") or {})),
-                            "name": record.get("name")
-                            or record.get("title")
-                            or "unknown",
-                            "status": record.get("status") or "Active",
-                        },
+                        "properties": dict(record.get("properties") or {}),
                         "hop_distance": 0,
                         "relationships": [],
                         "path": [],
                     }
                 )
-        except (RuntimeError, OSError) as exc:
-            logger.error("Raw-context Neo4j query failed: %s", exc)
+        except NEO4J_CONNECTION_ERRORS as exc:
+            _retrieval_failed("Raw-context Neo4j query", exc)
 
     try:
         # limit=50 is well above any scenario's seeded doc count; stands in for
@@ -152,7 +154,7 @@ def run_raw_context_search(
         semantic_hits = semantic_store.search(query, limit=50, scenario_id=scenario_id)
         raw_results.extend(semantic_hits)
     except (RuntimeError, ValueError) as exc:
-        logger.error("Raw-context vector search failed: %s", exc)
+        _retrieval_failed("Raw-context vector search", exc)
 
     return raw_results
 
@@ -179,7 +181,6 @@ def run_hybrid_search(
     for record in raw_results:
         label = record.get("labels")[0] if record.get("labels") else "Node"
         name = record.get("name") or record.get("title") or "unknown"
-        status = record.get("status") or "Active"
         graph_hits.append(
             {
                 "id": record.get("id"),
@@ -187,7 +188,6 @@ def run_hybrid_search(
                 "properties": {
                     **(dict(record.get("properties") or {})),
                     "name": name,
-                    "status": status,
                 },
                 "hop_distance": 0,
                 "relationships": [],
@@ -218,10 +218,8 @@ def run_hybrid_search(
                             "path": item.get("path") or [],
                         }
                     )
-            except (RuntimeError, KeyError) as exc:
-                logger.debug(
-                    "Traversing context failed for %s: %s", record.get("id"), exc
-                )
+            except (*NEO4J_CONNECTION_ERRORS, KeyError) as exc:
+                _retrieval_failed(f"Graph traversal from {name}", exc)
 
     semantic_hits = run_vector_search(query, scenario_id=scenario_id)
     # rank() wants "text" flat and "metadata" nested, which is already search()'s
@@ -237,7 +235,7 @@ def run_hybrid_search(
         )
         return ranked
     except (RuntimeError, ValueError) as exc:
-        logger.error("Hybrid ranker failed: %s", exc)
+        _retrieval_failed("Hybrid ranking", exc)
         return semantic_hits[:5]
 
 
@@ -354,13 +352,7 @@ def _request_agents_step(
         response = requests.post(
             f"{orch_addr.rstrip('/')}/orchestrate",
             json={
-                "pod_id": f"pod-{scenario['id']}",
-                "pod_name": scenario["target_entity"],
-                "pod_status": "Failed",
-                "namespace": "cloudgraph-system",
-                "error_logs": scenario["observed_symptoms"],
-                "evidence_context": [],
-                "retrieval_context": _retrieval_envelope(results),
+                **build_incident_request(scenario, results),
                 "llm_provider": llm_settings.get("provider"),
                 "llm_api_key": llm_settings.get("api_key"),
                 "llm_model": llm_settings.get("model"),
@@ -385,6 +377,11 @@ def _request_agents_step(
             f"agent-orchestrator response missing consensus for "
             f"scenario {scenario['id']}: {rdata}"
         )
+    failed = failed_specialists(rdata["consensus"])
+    if failed:
+        raise OrchestratorUnavailableError(
+            f"specialists fell back to rules after a failed LLM call: {failed}"
+        )
     return rdata["consensus"]
 
 
@@ -407,7 +404,7 @@ def run_gcp_step(target_entity: str) -> float:
         return 0.0
 
 
-def _run_gpcs_step(analysis: Any) -> Optional[float]:
+def _run_gpcs_step(analysis: Any, scenario: Dict[str, Any]) -> Optional[float]:
     """Score hallucination rate using GPCS; return unsupported-claim rate,
     or None if scoring failed (never a fabricated placeholder rate)."""
     # search_func takes (payload, method); run_hybrid_search takes a bare str, so
@@ -416,9 +413,12 @@ def _run_gpcs_step(analysis: Any) -> Optional[float]:
         llm_settings = load_stored_llm_settings()
         scorer = GraphProvenanceClaimScorer(
             llm_settings=llm_settings,
+            scenario_id=scenario["id"],
+            strict=True,
+            subject=scenario["target_entity"],
         )
         gpcs_res = scorer.score_claims(analysis, graphrag_search)
-        return gpcs_res.get("unsupported_claim_rate", 0.0)
+        return gpcs_res["unsupported_claim_rate"]
     except (RuntimeError, ValueError) as exc:
         logger.warning("GPCS claim scoring failed: %s", exc)
         return None
@@ -460,7 +460,9 @@ def evaluate_scenario(
             retrieval_results
             if retrieval_results is not None
             else run_hybrid_search(
-                scenario["query"], reference_time=scenario_incident_time(scenario)
+                scenario["query"],
+                reference_time=scenario_incident_time(scenario),
+                scenario_id=scenario["id"],
             )
         )
 
@@ -494,7 +496,7 @@ def evaluate_scenario(
     if analysis is not None:
         # GPCS is the only claim-scoring mechanism here, so it measures rather
         # than remediates. Tiers may score identically; report that as measured.
-        unsupported_rate = _run_gpcs_step(analysis)
+        unsupported_rate = _run_gpcs_step(analysis, scenario)
     else:
         unsupported_rate = None
 

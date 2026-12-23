@@ -26,9 +26,7 @@ from app.schemas import GraphRAGSearchPayload
 def _process_graph_search_record(
     record: dict[str, Any],
     query: str,
-    depth: int,
-    start_time: int | None,
-    end_time: int | None,
+    payload: GraphRAGSearchPayload,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Parse, link, and rank a raw Neo4j search result record."""
     label = record.get("labels")[0] if record.get("labels") else "Node"
@@ -60,10 +58,11 @@ def _process_graph_search_record(
     if label in {"Incident", "Pod"}:
         graph_context = graph_traversal_retriever.retrieve(
             record.get("id"),
-            depth=depth,
-            start_time=start_time,
-            end_time=end_time,
+            depth=payload.depth,
+            start_time=payload.start_time,
+            end_time=payload.end_time,
             limit=20,
+            scenario_id=payload.scenario_id,
         )
         graph_hits.extend(graph_context)
         related = [
@@ -82,12 +81,13 @@ def _process_graph_search_record(
             """
             MATCH (n)-[r]-(m)
             WHERE elementId(n) = $node_id
+              AND ($scenario_id IS NULL OR m.scenario_id = $scenario_id)
             RETURN type(r) as rel,
                    coalesce(m.name, m.title, m.status, m.id) as related_name,
                    labels(m) as related_labels
             LIMIT 6
             """,
-            {"node_id": record.get("id")},
+            {"node_id": record.get("id"), "scenario_id": payload.scenario_id},
         )
 
     context = []
@@ -229,6 +229,7 @@ def graphrag_search(payload: GraphRAGSearchPayload, method: str | None = None):
             WHERE any(label in labels(n) WHERE label IN [
                 'Pod', 'Service', 'Deployment', 'Incident', 'Node', 'Commit'
             ])
+              AND ($scenario_id IS NULL OR n.scenario_id = $scenario_id)
               AND any(
                 word IN split(toLower($query), ' ') WHERE
                 size(word) > 2 AND (
@@ -246,7 +247,7 @@ def graphrag_search(payload: GraphRAGSearchPayload, method: str | None = None):
             ] THEN 1 ELSE 2 END, n.name
             LIMIT 5
             """,
-            {"query": query},
+            {"query": query, "scenario_id": payload.scenario_id},
         )
 
         semantic_hits = []
@@ -261,9 +262,7 @@ def graphrag_search(payload: GraphRAGSearchPayload, method: str | None = None):
             res_and_hts = _process_graph_search_record(
                 record,
                 query,
-                payload.depth,
-                payload.start_time,
-                payload.end_time,
+                payload,
             )
             results.append(res_and_hts[0])
             graph_hits.extend(res_and_hts[1])

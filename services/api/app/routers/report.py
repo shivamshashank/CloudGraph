@@ -21,8 +21,7 @@ def start_report(
     offset + limit select a slice of the benchmark
     (offset=5&limit=5 runs scenarios 6-10), so a full run can be split
     into independent batches instead of one long one — each batch's
-    result is self-contained; combine batches with
-    scripts/merge_reports.py."""
+    result is self-contained; combining batches is left to the caller."""
     started = report_runner.start_report(scenario_limit=limit, scenario_offset=offset)
     if not started:
         return {"status": "already_running"}

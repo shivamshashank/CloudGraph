@@ -84,6 +84,10 @@ scoring all 35 claims takes 0.11 s.
 
 ## 2. GPCS — "can I find proof?"
 
+> **This describes the published runs.** Since December 2026 GPCS compares each
+> claim with the recorded evidence instead, and self-consistency also requires the
+> repeated claim to agree. See [the current check](design/GPCS_DESIGN.md#0-the-current-check).
+>
 > **The worked example below is illustrative, not observed.** In Experiment 1 the
 > `semantic` term never varies: evidence reaches GPCS through graph traversal,
 > which assigns a fixed `0.75` within two hops (`0.6` beyond) rather than a

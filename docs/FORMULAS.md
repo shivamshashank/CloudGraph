@@ -56,6 +56,10 @@ Hybrid_Score = (0.50 * 0.80) + (0.30 * 0.50) + (0.20 * 1.00)
 
 ## 2. GPCS Trust Score (Graph-Provenance Claim Scoring)
 
+> **This describes the published runs.** Since December 2026 GPCS compares each
+> claim with the recorded evidence instead, and self-consistency also requires the
+> repeated claim to agree. See [the current check](design/GPCS_DESIGN.md#0-the-current-check).
+
 Evaluates whether an individual atomic claim $c_i$ in an LLM report is grounded in Neo4j and Qdrant telemetry evidence at **zero LLM call cost**.
 
 ### Plain Text Formula (Code Block)
@@ -111,6 +115,9 @@ Recurrence_Score = Matching_Runs_Count / (Total_Runs - 1)
 Where a run matches if max( Cosine_Similarity( Claim_Run1, Claim_RunK ) ) >= 0.80.
 Decision Rule: If Recurrence_Score >= 0.50 -> SUPPORTED (False), else -> UNSUPPORTED (True)
 ```
+
+Since December 2026 a run matches only if the similar claim also agrees in meaning.
+The published runs used similarity alone.
 
 ### LaTeX Notation
 

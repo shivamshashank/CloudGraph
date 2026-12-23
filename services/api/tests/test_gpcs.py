@@ -2,7 +2,6 @@
 
 from unittest.mock import MagicMock
 
-import pytest
 
 from app.research.gpcs import GraphProvenanceClaimScorer
 from app.schemas import GraphRAGSearchPayload
@@ -122,8 +121,8 @@ def test_score_claims_returns_expected_structure(monkeypatch):
     def fake_search(_payload: GraphRAGSearchPayload, method: str | None = None):
         # Asserted, not ignored: underscoring this parameter to silence the
         # unused-argument warning is what made these fakes reject the real
-        # search_func(payload, method="hybrid") call and pass with no evidence.
-        assert method == "hybrid"
+        # search_func(payload, method="vector") call and pass with no evidence.
+        assert method == "vector"
         return fake_search_results
 
     monkeypatch.setattr(
@@ -152,47 +151,6 @@ def test_score_claims_returns_expected_structure(monkeypatch):
         assert isinstance(claim["unsupported"], bool)
 
 
-def test_low_score_semantic_results_are_treated_as_no_evidence(monkeypatch):
-    """graphrag_search's hybrid ranking always returns its top-k nearest
-    neighbors even for a claim with no real match in the graph — verified
-    live, a genuinely vague claim still scores 0.16-0.30 against whatever
-    happens to be closest. Below MIN_SEMANTIC_EVIDENCE_SCORE must be
-    treated the same as no evidence at all (hard-zero trust_score), or
-    GPCS can never flag anything as unsupported."""
-    below_threshold_results = {
-        "results": [
-            {"id": "n1", "label": "incident", "name": "unrelated", "score": 0.24},
-            {"id": "n2", "label": "log", "name": "unrelated-2", "score": 0.18},
-        ]
-    }
-
-    def fake_search(_payload: GraphRAGSearchPayload, method: str | None = None):
-        assert method == "hybrid"
-        return below_threshold_results
-
-    monkeypatch.setattr(
-        "app.research.gpcs.graph_traversal_retriever",
-        MagicMock(retrieve=MagicMock(return_value=[])),
-    )
-    monkeypatch.setattr(
-        "app.research.gpcs.call_llm", lambda prompt, system_prompt, **_kwargs: None
-    )
-
-    scorer = GraphProvenanceClaimScorer()
-    analysis = {
-        "title": "Vague finding",
-        "summary": "Monitoring data is inconclusive.",
-        "cause": "No root cause could be confirmed.",
-    }
-
-    result = scorer.score_claims(analysis, fake_search)
-
-    assert result["claim_count"] >= 1
-    for claim in result["claims"]:
-        assert claim["trust_score"] == 0.0
-        assert claim["unsupported"] is True
-
-
 def test_score_claims_uses_supplied_segmentation_without_re_extracting(monkeypatch):
     """Passing `claims` must bypass extract_claims entirely.
 
@@ -202,7 +160,7 @@ def test_score_claims_uses_supplied_segmentation_without_re_extracting(monkeypat
     across the two would then pair unrelated claims."""
 
     def fake_search(_payload: GraphRAGSearchPayload, method: str | None = None):
-        assert method == "hybrid"
+        assert method == "vector"
         return {"results": []}
 
     monkeypatch.setattr(
@@ -227,57 +185,49 @@ def test_score_claims_uses_supplied_segmentation_without_re_extracting(monkeypat
     assert [c["text"] for c in result["claims"]] == [c["text"] for c in supplied]
 
 
-def test_evidence_without_graph_path_earns_no_proximity_credit(monkeypatch):
-    """Regression guard: hop_distance None means "no path to this claim's
-    entities in the graph", not "zero hops away".
-
-    Conflating the two handed semantic-search-only evidence the full graph
-    proximity term — the maximum score, for provenance it never had — which
-    floored every scored claim near 0.485 and left the 0.50 threshold
-    deciding almost nothing. Graph-less evidence must therefore score
-    strictly below otherwise-identical evidence that is actually connected."""
+def test_naming_a_known_service_is_not_enough(monkeypatch):
+    """The old score gave any claim about a connected service 0.705, whatever
+    it said. The claim itself must now match a record."""
+    line = (
+        "metric carts_cpu: mean 5.289 in the 12min before 1705935125, "
+        "37.52 in the 12min after"
+    )
+    node = {
+        "id": "4:abc:1",
+        "type": "log",
+        "name": line,
+        "properties": {"id": "log-1", "message": line},
+        "hop_distance": 1,
+        "relationships": ["GENERATES"],
+        "path": [
+            {"labels": ["Pod"], "name": "carts"},
+            {"labels": ["Log"], "name": line},
+        ],
+    }
     monkeypatch.setattr(
         "app.research.gpcs.graph_traversal_retriever",
-        MagicMock(retrieve=MagicMock(return_value=[])),
+        MagicMock(retrieve=MagicMock(return_value=[node])),
     )
-    scorer = GraphProvenanceClaimScorer()
-    claim = [
-        {"id": "claim-1", "text": "Pod checkout is on node-worker-01", "type": "state"}
+    claims = [
+        {"id": str(index), "text": text, "type": "state"}
+        for index, text in enumerate(
+            (
+                "CPU mean jumped from 5.289 to 37.52",
+                "carts CPU dropped sharply",
+                "carts was destroyed by a meteor",
+            )
+        )
     ]
-
-    def score_with_hop(hop):
-        """Score one claim whose only evidence sits at the given hop
-        distance, through the public entry point rather than the internal
-        scorer, so the test exercises the path production actually takes."""
-
-        # Parameter must be named `method`: _retrieve_supporting_evidence
-        # calls search_func(payload, method="hybrid") by keyword, and a
-        # mismatched name raises TypeError into that function's broad
-        # except, silently yielding no evidence and a vacuous pass.
-        def fake_search(_payload: GraphRAGSearchPayload, method: str | None = None):
-            assert method == "hybrid"
-            return {
-                "results": [
-                    {
-                        "id": "e1",
-                        "label": "pod",
-                        "name": "checkout",
-                        "score": 0.8,
-                        "hop_distance": hop,
-                        "sources": ["graph"],
-                    }
-                ]
-            }
-
-        result = scorer.score_claims({}, fake_search, claims=claim)
-        return result["claims"][0]["trust_score"]
-
-    no_path = score_with_hop(None)
-    at_hop_0 = score_with_hop(0)
-    at_hop_1 = score_with_hop(1)
-
-    assert (
-        no_path < at_hop_1 < at_hop_0
-    ), f"expected no-path < hop-1 < hop-0, got {no_path} / {at_hop_1} / {at_hop_0}"
-    # The graph term must contribute nothing at all when there is no path.
-    assert no_path == pytest.approx(at_hop_0 - scorer.graph_weight, abs=1e-3)
+    result = GraphProvenanceClaimScorer(subject="carts").score_claims(
+        {}, lambda *_args, **_kwargs: {"results": []}, claims
+    )
+    assert [claim["verdict"] for claim in result["claims"]] == [
+        "supported",
+        "contradicted",
+        "not_enough_evidence",
+    ]
+    assert [claim["trust_score"] for claim in result["claims"]] == [1.0, 0.0, 0.5]
+    assert result["unsupported_claim_rate"] == 0.667
+    assert result["contradicted_claim_rate"] == 0.333
+    record = result["claims"][0]["supporting_evidence"][0]
+    assert (record["id"], record["hop_distance"]) == ("log-1", 1)

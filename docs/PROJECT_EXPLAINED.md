@@ -228,6 +228,10 @@ seed a scoped search over the graph and the vector index.
 
 **Step 3 — Trust scoring.**
 
+> **This describes the published runs.** Since December 2026 GPCS compares each
+> claim with the recorded evidence instead, and self-consistency also requires the
+> repeated claim to agree. See [the current check](design/GPCS_DESIGN.md#0-the-current-check).
+
 ```text
 trust = 0.45·semantic + 0.35·proximity + 0.25·reliability − 0.15·(min_hop × 0.05)
 proximity = 1 / (1 + min_hop_distance)
@@ -412,7 +416,7 @@ on, these figures.
 | RQ | Question | Verdict |
 |---|---|---|
 | **RQ1** | Does GPCS behave differently from self-consistency, and does either flag track claim correctness? | **Partly against** — distinct (79.3% vs 53.0%), but neither tracks correctness on 93 claims (GPCS +5.1 pp, SC −0.7 pp, base rate 0.613) |
-| **RQ2** | Is the measured result real end-to-end, not an artefact of a simulated scorer? | **Answered — yes** — 54/54 runs, 0 fallbacks, deterministic labeller, `claims.csv` regenerable by committed script |
+| **RQ2** | Is the measured result real end-to-end, not an artefact of a simulated scorer? | **Mostly** — 54/54 runs, 2 claim-extraction fallbacks, deterministic labeller, `claims.csv` regenerable by committed script |
 | **RQ3** | Does graph-structured retrieval beat dumping all evidence into context? | **Cost win only** — 51.9% smaller payloads and best coverage; worst correctness ratio |
 | **RQ4** | Is any retrieval benefit symbolic-structural or neural-semantic? | **Not measured** — no retrieval ablation was run |
 | **RQ5** | Does the five-agent architecture beat a single model at matched compute? | Deferred |
@@ -463,16 +467,16 @@ at all.
 
 | Joint verdict | Claims |
 |---|---:|
-| Both accept | 95 |
-| Both flag | 314 |
-| GPCS flags only | 220 |
-| Self-consistency flags only | 32 |
+| Both accept | 308 |
+| Both flag | 938 |
+| GPCS flags only | 608 |
+| Self-consistency flags only | 96 |
 
-**The score distribution matters more than the rate.** GPCS trust takes six
+**The score distribution matters more than the rate.** GPCS trust takes eight
 distinct values across all 1,950 claims:
 
 ```text
-0.000  0.700  0.708  0.710  0.713  0.720
+0.000  0.700  0.703  0.705  0.708  0.710  0.713  0.720
 ```
 
 and **79.3% of claims sit at exactly `0.000`** — an early return when no evidence
@@ -491,8 +495,8 @@ correctness label at all — 36 consistent, 57 contradicted. On those 93:
 | GPCS | 91.2% (52/57) | 86.1% (31/36) | **+5.1 pp** |
 | Self-consistency | 63.2% (36/57) | 63.9% (23/36) | **−0.7 pp** |
 
-Self-consistency's gap is exactly zero: it flags correct and incorrect claims at
-the same rate, so its verdict carries no information about correctness. GPCS's
+Self-consistency's gap is close to zero (−0.7 pp): it flags correct and incorrect claims at
+nearly the same rate, so its verdict carries no information about correctness. GPCS's
 gap points the right way, but on 93 claims that is a difference of roughly three
 claims, and its precision (0.627) sits on a 0.613 base rate.
 
@@ -547,14 +551,14 @@ not evidence for the other.
 | | Hypothesis | Verdict | Number |
 |---|---|---|---|
 | **H1** | Operational systems have a real graph, free | ✅ supported | 54/54 runs |
-| **H2** | The pipeline runs reliably at scale | ✅ supported | 0 failures |
+| **H2** | The pipeline runs reliably at scale | ⚠️ partly | 2 extraction fallbacks |
 | **H3** | The graph verifies claims at no model cost | ✅ supported | 0 extra calls |
 | **H4** | Ranked retrieval costs less context | ✅ supported | −51.9% payload |
 | **H5** | Traceable evidence means the claim is TRUE | ❌ **refuted** | +5.1 pp gap |
 
 ```mermaid
 flowchart LR
-    A["H1 · H2 · H3 · H4<br/><small>all supported</small>"] --> B["a cheap, fast, reliable way<br/>to score a claim"]
+    A["H1 · H3 · H4 supported<br/><small>H2 partly</small>"] --> B["a cheap, fast way<br/>to score a claim"]
     C["H5<br/><small>refuted</small>"] --> D["the score does not tell you<br/>whether the claim is true"]
     B --> E["<b>Provenance predicts reachability,<br/>not truth.</b>"]
     D --> E
@@ -709,7 +713,7 @@ CloudGraph builds a temporal knowledge graph from Kubernetes telemetry, generate
 a root-cause explanation with an ensemble of specialist agents, and then verifies
 that explanation claim by claim against the graph. Measured against a
 self-consistency baseline over eighteen chaos-injected failures and 1,950 extracted
-claims, the verifier is consistently stricter — 79.3% against 53.0%, in all 54
+claims, the verifier is usually stricter — 79.3% against 53.0% pooled, and in 51 of 54
 runs, at no additional inference cost — but on the 93 claims whose correctness can
 be adjudicated it cannot be shown to be better aimed. **Graph provenance produces
 a verifier that is stricter, not sharper.** The more general finding is the

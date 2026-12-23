@@ -20,9 +20,7 @@ Three sections make up "the report":
    analysis; categorizing *why* a method failed is a judgment call for
    whoever reads it, not something to fake-automate.
 
-Either via the HTTP-driven `cloudgraph report` CLI command (no source
-checkout needed), or directly via scripts/generate_research_report.py for
-local-dev use against a full checkout — same underlying logic either way.
+Run it with the HTTP-driven `cloudgraph report` CLI command.
 
 State is kept in-memory only (module-level dict, guarded by a lock) — not
 persisted to disk or a database. Acceptable for this single-user research
@@ -46,10 +44,9 @@ import pandas as pd
 
 from app.database.qdrant import qdrant_client
 from app.demo.datasets import load_scenarios, scenario_incident_time
-from app.dependencies import semantic_store
 from app.demo.seeding import (
     assert_semantic_store_isolated,
-    purge_semantic_store,
+    evaluation_store,
     seed_scenario_data,
     teardown_benchmark_data,
 )
@@ -58,7 +55,7 @@ from app.research.evaluation import (
     run_hybrid_search,
     run_raw_context_search,
 )
-from app.research.gpcs import GraphProvenanceClaimScorer
+from app.research.gpcs import ClaimScoringError, GraphProvenanceClaimScorer
 from app.research.llm_settings import load_stored_llm_settings
 from app.services.graphrag_search import graphrag_search
 from app.research.self_consistency import (
@@ -118,6 +115,8 @@ CLAIM_FIELDNAMES = [
     "claim_type",
     "gpcs_trust_score",
     "gpcs_unsupported",
+    "gpcs_verdict",
+    "gpcs_reason",
     "self_consistency_recurrence_rate",
     "self_consistency_unsupported",
     "agreement",
@@ -162,7 +161,8 @@ def start_report(scenario_limit: int | None = None, scenario_offset: int = 0) ->
     scenarios at a time) instead of one long run — offset=5, limit=5 runs
     scenarios 6-10. Each batch is saved independently; combining batches
     into one dataset is a separate, client-side merge step (see
-    scripts/merge_reports.py), not something this function does.
+
+    left to the caller), not something this function does.
     """
     with _lock:
         if _state["status"] == "running":
@@ -257,6 +257,8 @@ def _claim_row(
         "claim_type": sc_claim["claim_type"],
         "gpcs_trust_score": gpcs_claim["trust_score"] if gpcs_claim else None,
         "gpcs_unsupported": gpcs_claim["unsupported"] if gpcs_claim else None,
+        "gpcs_verdict": gpcs_claim.get("verdict") if gpcs_claim else None,
+        "gpcs_reason": gpcs_claim.get("reason") if gpcs_claim else None,
         "self_consistency_recurrence_rate": sc_claim["recurrence_rate"],
         "self_consistency_unsupported": sc_claim["unsupported"],
         "agreement": agreement,
@@ -308,9 +310,16 @@ def _run_condition(
     # Score the same segmentation self-consistency scored: extract_claims is an
     # LLM call, so re-extracting yields different text under the same claim-N
     # ids and the id-based join then pairs unrelated claims.
-    gpcs_result = scorer.score_claims(
-        primary_generation, graphrag_search, claims=sc_result["extracted_claims"]
-    )
+    try:
+        gpcs_result = scorer.score_claims(
+            primary_generation, graphrag_search, claims=sc_result["extracted_claims"]
+        )
+    except ClaimScoringError as exc:
+        return [], {
+            "scenario_id": scenario["id"],
+            "context_condition": condition,
+            "reason": f"GPCS scoring failed: {exc}",
+        }
     gpcs_by_id = {c["claim_id"]: c for c in gpcs_result["claims"]}
     rows = [
         _claim_row(scenario, condition, sc_claim, gpcs_by_id)
@@ -336,6 +345,7 @@ def _run_scenario(
         # otherwise contaminate whatever runs next.
         assert_semantic_store_isolated(scenario["id"])
         scorer.scenario_id = scenario["id"]
+        scorer.subject = scenario["target_entity"]
 
         neurosymbolic_rows = [
             _neurosymbolic_row(scenario, method_key)
@@ -418,21 +428,6 @@ def _condition_summary(all_rows: list[dict[str, Any]]) -> dict[str, str]:
     return summary
 
 
-def _prepare_run() -> dict[str, Any]:
-    """Point the run at the evaluation collection, empty it, and capture
-    provenance. Returns the run metadata recorded with the results."""
-    run_metadata = _run_metadata()
-    logger.info("Run metadata: %s", run_metadata)
-    # Uses the dedicated eval collection only: this run purges wholesale.
-    semantic_store.collection_name = qdrant_client.eval_collection_name
-    qdrant_client.ensure_collections()
-    # Start empty: teardown cannot remove points written by an earlier process,
-    # so a run would otherwise inherit every scenario ever seeded here.
-    purged = purge_semantic_store()
-    logger.info("Purged %s residual vector points before the run", purged)
-    return run_metadata
-
-
 def generate_report(
     scenario_limit: int | None, scenario_offset: int = 0
 ) -> dict[str, Any]:
@@ -445,16 +440,18 @@ def generate_report(
     scenario_offset + scenario_limit together select a slice of the
     benchmark (offset=5, limit=5 -> scenarios 6-10), so a full run can be
     split into independent batches — each batch's result is self-
-    contained; combining batches is a separate step (scripts/merge_reports.py).
+    contained; combining batches is a separate step for the caller.
 
     Note on cost: running all three context conditions triples generation
     volume versus Day 2 alone (9 orchestrator calls per scenario instead of
     3) — this is real compute, not a free ablation, and takes proportionally
     longer.
     """
-    run_metadata = _prepare_run()
+    run_metadata = _run_metadata()
+    logger.info("Run metadata: %s", run_metadata)
     scorer = GraphProvenanceClaimScorer(
         llm_settings=load_stored_llm_settings(),
+        strict=True,
     )
     scenarios = load_scenarios()[scenario_offset:]
     if scenario_limit:
@@ -466,13 +463,15 @@ def generate_report(
     def request_logger(record: dict[str, Any]) -> None:
         requests_log.append(record)
 
-    for i, scenario in enumerate(scenarios, start=1):
-        _add_scenario_result(
-            accumulator,
-            *_run_scenario(
-                scenario, f"scenario {i}/{len(scenarios)}", scorer, request_logger
-            ),
-        )
+    with evaluation_store() as purged:
+        logger.info("Purged %s residual vector points before the run", purged)
+        for i, scenario in enumerate(scenarios, start=1):
+            _add_scenario_result(
+                accumulator,
+                *_run_scenario(
+                    scenario, f"scenario {i}/{len(scenarios)}", scorer, request_logger
+                ),
+            )
 
     all_rows = accumulator.claim_rows
     agreement_summary, crosstab_csv = _overall_summary(all_rows)

@@ -138,6 +138,18 @@ def test_upsert_creates_collection_if_qdrant_was_unavailable_at_startup():
     assert len(fake.upserted) == 1
 
 
+def test_strict_search_does_not_create_a_missing_collection():
+    """An evaluation search must fail on a missing collection, not hide it."""
+    fake = FakeQdrantClient()
+    client = QdrantClientWrapper(client_factory=lambda **_kwargs: fake)
+
+    client.search([0.1] * 384, raise_on_error=True)
+    assert not fake.created
+
+    client.search([0.1] * 384)
+    assert [name for name, _ in fake.created] == ["evidence"]
+
+
 def test_qdrant_local_mode_collection_upsert_and_search():
     """Verify correct integration of Wrapper against an in-memory instance."""
     local = QdrantClient(":memory:")

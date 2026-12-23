@@ -6,7 +6,9 @@ import pytest
 import requests
 
 from app.database.neo4j_client import neo4j_client
+from app.research.gpcs import GraphProvenanceClaimScorer
 from app.research.self_consistency import (
+    _score_claim_recurrence,
     SelfConsistencyUnavailableError,
     _build_single_llm_prompt,
     generate_and_score,
@@ -88,6 +90,15 @@ def test_generate_and_score_distinguishes_recurring_from_novel_claims(monkeypatc
 
     monkeypatch.setattr("app.research.self_consistency.requests.post", _fake_post)
 
+    def _fake_extract(self, analysis):
+        self.last_extraction_method = "llm"
+        return [
+            {"id": f"claim-{i}", "text": analysis[key], "type": "state"}
+            for i, key in enumerate(("summary", "cause"), start=1)
+        ]
+
+    monkeypatch.setattr(GraphProvenanceClaimScorer, "extract_claims", _fake_extract)
+
     result = generate_and_score(SCENARIO, n_samples=3, temperature=0.8)
 
     assert result["n_samples"] == 3
@@ -149,17 +160,41 @@ def test_generate_and_score_requires_at_least_two_samples():
         generate_and_score(SCENARIO, n_samples=1, temperature=0.8)
 
 
-def test_matched_compute_prompt_uses_observed_symptoms_not_ground_truth():
-    """Regression guard for the exact leakage bug this pipeline had: the
-    matched-compute control's single-LLM prompt must be built from
-    observed_symptoms, never from ground_truth_claims — the latter is the
-    held-out answer key and must never reach a generation call."""
+def test_matched_compute_prompt_contains_only_retrieved_evidence():
+    """The single-LLM control must see the same evidence as the agents: what
+    was retrieved, not every symptom, and never the held-out answer key."""
     scenario = {
         "target_entity": "payment-service-pod-7f",
         "observed_symptoms": ["kubectl describe pod: Reason: OOMKilled"],
         "ground_truth_claims": ["Pod payment-service failed due to OOMKilled"],
     }
-    prompt, _system_prompt = _build_single_llm_prompt(scenario, retrieval_text="")
+    prompt, _ = _build_single_llm_prompt(scenario, retrieval_text="")
+    assert "kubectl describe pod" not in prompt
+    assert "Failed" not in prompt  # the dataset records no pod status
 
-    assert "OOMKilled" in prompt  # the observed symptom itself is expected
+    prompt, _ = _build_single_llm_prompt(scenario, retrieval_text="memory rose")
+    assert "memory rose" in prompt
     assert scenario["ground_truth_claims"][0] not in prompt
+
+
+def test_opposite_claims_do_not_count_as_recurring():
+    """Similar wording is not agreement. The embedder here calls every pair of
+    claims identical, so only the meaning check can tell them apart."""
+    embedder = types.SimpleNamespace(embed=lambda _text: [1.0])
+
+    def rate(claim, *others):
+        scored, _ = _score_claim_recurrence(
+            [{"id": "1", "text": claim, "type": "state"}],
+            [[{"text": other}] for other in others],
+            embedder,
+            {"carts", "orders"},
+        )
+        return scored[0]["recurrence_rate"], scored[0]["conflict_count"]
+
+    cause = "CPU saturation caused the failure"
+    assert rate(cause, "CPU saturation did not cause the failure") == (0.0, 1)
+    assert rate("CPU rose on carts", "CPU dropped on carts") == (0.0, 1)
+    assert rate("CPU rose on carts", "CPU rose on orders") == (0.0, 0)
+    assert rate("CPU rose from 5.289 to 37.52", "CPU rose from 5.289 to 6.1") == (0, 1)
+    assert rate(cause, "The failure was caused by CPU saturation") == (1.0, 0)
+    assert rate("CPU rose from 5.289 to 37.52", "CPU rose from 5.29 to 37.5") == (1, 0)

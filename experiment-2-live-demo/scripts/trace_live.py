@@ -138,7 +138,6 @@ STATE = {
     "pod_requests": collections.Counter(),
     "gpcs": [],
     "sc": [],
-    "metrics_filtered": 0,
 }
 
 # ---- wrap: in-process LLM calls (claim extraction) -----------------------
@@ -165,103 +164,28 @@ def traced_call_llm(*a, **kw):
 
 gpcs.call_llm = traced_call_llm
 
-# ---- wrap: GPCS arithmetic ----------------------------------------------
+# ---- wrap: GPCS verdicts, showing the evidence behind each -----------------
 S = gpcs.GraphProvenanceClaimScorer
-
-
-# ---- filter simulated metrics out of GPCS's own evidence ----------------
-# GPCS retrieves independently of the condition's retrieval_results, so the
-# metric exclusion has to be applied here too. Without this, the top-scoring
-# evidence for a memory claim is `metric summary pod_memory_utilization_ratio
-# value 64.2...` — a random.uniform() number, not telemetry.
-def _is_simulated_metric(item):
-    txt = str(item.get("text") or item.get("name") or "")
-    if "utilization_ratio" in txt or txt.startswith("metric summary"):
-        return True
-    if item.get("label") == "Metric" or item.get("type") == "Metric":
-        return True
-    if "Metric" in (item.get("labels") or []):
-        return True
-    return (item.get("metadata") or {}).get("label") == "Metric"
-
-
-_real_retrieve = S._retrieve_supporting_evidence
-
-
-@functools.wraps(_real_retrieve)
-def traced_retrieve(self, claim, search_func):
-    ev = _real_retrieve(self, claim, search_func)
-    kept = [e for e in ev if not _is_simulated_metric(e)]
-    STATE["metrics_filtered"] += len(ev) - len(kept)
-    return kept
-
-
-S._retrieve_supporting_evidence = traced_retrieve
-
-_real_agg, _real_score = S._aggregate_evidence_metrics, S._score_claim
-_pending = {}
-
-
-@functools.wraps(_real_agg)
-def traced_agg(self, evidence):
-    best, hop, rel, bev = _real_agg(self, evidence)
-    _pending["agg"] = dict(best=best, hop=hop, rel=rel, n=len(evidence))
-    return best, hop, rel, bev
+_real_score = S._score_claim
 
 
 @functools.wraps(_real_score)
-def traced_score(self, evidence):
-    _pending.pop("agg", None)
+def traced_score(self, claim, evidence):
     STATE["claim_seq"] += 1
     n = STATE["claim_seq"]
-    trust, ev = _real_score(self, evidence)
-    agg = _pending.pop("agg", None)
-    log(f"  claim {n:>2}: evidence_items={len(evidence)}")
-    if agg is None:
-        raw(
-            f"        no evidence survived the {gpcs.MIN_SEMANTIC_EVIDENCE_SCORE} "
-            f"floor -> _score_claim returned 0.0 immediately"
-        )
-        raw("        (aggregation never ran; no semantic/hop/reliability value)")
-    else:
-        raw(
-            f"        semantic    = {agg['best']:.4f}  x {self.semantic_weight}  "
-            f"= {agg['best']*self.semantic_weight:.4f}"
-        )
-        raw(f"        min_hop     = {agg['hop']}")
-        # gpcs.py:_score_claim — hop_distance None means the evidence came from
-        # semantic search with no path back into the graph. That is ABSENT
-        # provenance, not zero hops, so it earns no proximity and no penalty.
-        if agg["hop"] is None:
-            prox = 0.0
-            pen = 0.0
-            raw(
-                f"        proximity   = 0.0000 (hop is None -> absent provenance, "
-                f"earns no graph credit)  x {self.graph_weight} = 0.0000"
-            )
-        else:
-            prox = 1.0 / (1.0 + agg["hop"])
-            pen = self.penalty_weight * (agg["hop"] * 0.05)
-            raw(
-                f"        proximity   = 1/(1+{agg['hop']}) = {prox:.4f}  "
-                f"x {self.graph_weight} = {prox*self.graph_weight:.4f}"
-            )
-        raw(
-            f"        reliability = {agg['rel']:.4f}  x {self.reliability_weight} "
-            f"= {agg['rel']*self.reliability_weight:.4f}"
-        )
-        raw(f"        penalty     = -{pen:.4f}")
-    unsup = trust < self.threshold
-    raw(
-        f"        TRUST = {trust:.3f}   ->  "
-        f"{'UNSUPPORTED' if unsup else 'supported'} "
-        f"({'<' if unsup else '>='} {self.threshold})"
+    result = _real_score(self, claim, evidence)
+    log(f"  claim {n:>2}: {result['text']}")
+    raw(f"        VERDICT = {result['verdict']}")
+    raw(f"        reason  = {result['reason']}")
+    for record in result["supporting_evidence"]:
+        raw(f"        record  = {record['id']} (hop {record['hop_distance']})")
+    STATE["gpcs"].append(
+        {"n": n, "trust": result["trust_score"], "unsupported": result["unsupported"]}
     )
-    STATE["gpcs"].append({"n": n, "trust": trust, "unsupported": unsup})
-    return trust, ev
+    return result
 
 
-S._aggregate_evidence_metrics, S._score_claim = traced_agg, traced_score
+S._score_claim = traced_score
 
 # ---- in-cluster pod call capture ----------------------------------------
 POD_SERVICES = ["investigation-engine", "agent-orchestrator"]
@@ -463,6 +387,7 @@ try:
 
     scorer = gpcs.GraphProvenanceClaimScorer(llm_settings=settings)
     scorer.scenario_id = None
+    scorer.subject = incident["target_entity"]
 
     link(
         "STEP 3 retrieval",
@@ -539,16 +464,10 @@ try:
     )
 
     rule("STEP 6 — GPCS SCORING (arithmetic per claim)")
-    log(
-        f"weights semantic={scorer.semantic_weight} graph={scorer.graph_weight} "
-        f"reliability={scorer.reliability_weight} penalty={scorer.penalty_weight}"
-    )
-    log(
-        f"threshold={scorer.threshold}  evidence_floor={gpcs.MIN_SEMANTIC_EVIDENCE_SCORE}"  # noqa: E501
-    )
-    raw(
-        "   trust = 0.45*semantic + 0.35*proximity + 0.25*reliability - 0.15*(hop*0.05)"
-    )
+    log(f"investigating={scorer.subject}")
+    raw("   Each claim is compared with the recorded evidence, not scored by how")
+    raw("   close its service is in the graph. No record or no match means")
+    raw("   not_enough_evidence, never supported.")
     t = time.time()
     gpcs_result = scorer.score_claims(
         sc_result["generations"][0],
@@ -556,9 +475,6 @@ try:
         claims=sc_result["extracted_claims"],
     )
     log(f"scored {len(gpcs_result['claims'])} claims in {time.time()-t:.3f}s (no LLM)")
-    log(
-        f"simulated Metric items filtered from GPCS evidence: {STATE['metrics_filtered']}"  # noqa: E501
-    )
 
     rule("FINAL RESULT")
     g, s_ = STATE["gpcs"], STATE["sc"]

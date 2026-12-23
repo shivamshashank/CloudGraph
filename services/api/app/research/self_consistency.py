@@ -17,11 +17,13 @@ measurement of anything.
 import datetime
 import logging
 import os
+import re
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import requests
 
+from app.research.claim_verifier import CONFLICT, SAME, compare_claims, names_in
 from app.research.gpcs import GraphProvenanceClaimScorer, call_llm
 from app.research.llm_settings import load_stored_llm_settings
 from app.services.embeddings import SentenceTransformerEmbedder
@@ -99,11 +101,9 @@ def _request_one_sample(
 ) -> Dict[str, Any]:
     """Request one real, LLM-backed RCA generation for a scenario.
 
-    retrieval_results defaults to empty — the original Day-2 condition:
-    agents reason from error_logs alone, no retrieved evidence injected.
-    Passing a populated list is what the Day-3 raw-context and
-    ranked-hybrid conditions use to inject their retrieval into the exact
-    same generation pipeline, so only the context varies, nothing else.
+    retrieval_results is the only evidence the agents receive (see
+    build_incident_request). Empty is the no-context floor; the raw and
+    hybrid conditions pass their retrieval, so only the context varies.
 
     That injection was broken from the introduction of this path until it was
     fixed: the envelope built here lacked the "status" key the
@@ -114,13 +114,7 @@ def _request_one_sample(
     """
     llm_settings = load_stored_llm_settings()
     request_payload = {
-        "pod_id": f"pod-{scenario['id']}",
-        "pod_name": scenario["target_entity"],
-        "pod_status": "Failed",
-        "namespace": "cloudgraph-system",
-        "error_logs": scenario["observed_symptoms"],
-        "evidence_context": [],
-        "retrieval_context": _retrieval_envelope(retrieval_results),
+        **build_incident_request(scenario, retrieval_results),
         "llm_temperature": temperature,
         "llm_provider": llm_settings.get("provider"),
         "llm_api_key": llm_settings.get("api_key"),
@@ -173,7 +167,7 @@ def _request_one_sample(
         _log(response.status_code, None, f"HTTP {response.status_code}")
         raise SelfConsistencyUnavailableError(
             f"agent-orchestrator returned HTTP {response.status_code} "
-            f"for scenario {scenario['id']}"
+            f"for scenario {scenario['id']}: {response.text[:300]}"
         )
 
     rdata = response.json()
@@ -199,10 +193,78 @@ def _request_one_sample(
             "cannot be measured without genuine sample-to-sample variation.",
             retryable=not quota_exhausted,
         )
+    if failed_specialists(consensus):
+        raise SelfConsistencyUnavailableError(
+            "specialists fell back to rules after a failed LLM call: "
+            f"{failed_specialists(consensus)}"
+        )
     return consensus
 
 
 RETRY_BACKOFF_SECONDS = 4.0
+
+
+# Bookkeeping that tells a model it is inside a benchmark, or which case it is.
+_INTERNAL_KEYS = frozenset(
+    {
+        "id",
+        "source_id",
+        "scenario_id",
+        "is_benchmark",
+        "embedding_backend",
+        "embedding",
+        "hash",
+    }
+)
+_SCENARIO_MARKER = re.compile(r"\brcaeval-\d+", re.IGNORECASE)
+
+
+def _strip_internal(value: Any) -> Any:
+    """Remove benchmark bookkeeping from evidence before it enters a prompt."""
+    if isinstance(value, dict):
+        return {
+            key: _strip_internal(item)
+            for key, item in value.items()
+            if key not in _INTERNAL_KEYS
+        }
+    if isinstance(value, (list, tuple)):
+        return [_strip_internal(item) for item in value]
+    if isinstance(value, str):
+        return _SCENARIO_MARKER.sub("incident", value)
+    return value
+
+
+def build_incident_request(
+    scenario: Dict[str, Any], retrieval_results: Optional[List[Dict[str, Any]]]
+) -> Dict[str, Any]:
+    """The /orchestrate payload shared by every evaluation path.
+
+    Agents get the affected service's name and whatever this context condition
+    retrieved, and nothing else. error_logs used to carry all observed symptoms
+    in every condition, and the agents also read the seeded graph directly, so
+    "none" was not a no-context floor and raw/hybrid mostly repeated evidence
+    that was already present. The dataset records no pod status, so none is
+    claimed.
+    """
+    return {
+        "pod_id": scenario["target_entity"],
+        "pod_name": scenario["target_entity"],
+        "pod_status": "Unknown",
+        "namespace": "cloudgraph-system",
+        "error_logs": [],
+        "evidence_context": [],
+        "direct_telemetry": False,
+        "retrieval_context": _retrieval_envelope(retrieval_results),
+    }
+
+
+def failed_specialists(consensus: Dict[str, Any]) -> List[str]:
+    """Names of the specialists whose LLM call failed, if any."""
+    return [
+        str(agent.get("name"))
+        for agent in consensus.get("agents") or []
+        if agent.get("llm_failed")
+    ]
 
 
 def _retrieval_envelope(retrieval_results):
@@ -219,7 +281,7 @@ def _retrieval_envelope(retrieval_results):
     so the `none` condition stays a true floor instead of injecting an empty
     evidence block.
     """
-    items = list(retrieval_results or [])
+    items = _strip_internal(list(retrieval_results or []))
     return {
         "status": "success" if items else "empty",
         "source": "evaluation-retrieval",
@@ -321,45 +383,88 @@ def _generate_samples(
     return generations
 
 
+def _extract_all_claims(
+    scorer: GraphProvenanceClaimScorer, generations: List[Dict[str, Any]]
+) -> List[List[Dict[str, str]]]:
+    """Segment every generation with the LLM extractor, or fail.
+
+    extract_claims falls back to sentence splitting when its LLM call fails.
+    Mixing the two segmentations in one comparison changes claim counts and
+    wording, and it happened unreported in two published runs.
+    """
+    extracted = []
+    for generation in generations:
+        for attempt in range(1, MAX_ATTEMPTS_PER_SAMPLE + 1):
+            claims = scorer.extract_claims(generation)
+            if scorer.last_extraction_method == "llm":
+                extracted.append(claims)
+                break
+            if attempt < MAX_ATTEMPTS_PER_SAMPLE:
+                time.sleep(RETRY_BACKOFF_SECONDS * attempt)
+        else:
+            raise SelfConsistencyUnavailableError(
+                "LLM claim extraction failed on every attempt"
+            )
+    return extracted
+
+
 def _score_claim_recurrence(
     primary_claims: List[Dict[str, Any]],
-    other_embeddings: List[List[List[float]]],
+    other_generations: List[List[Dict[str, Any]]],
     embedder: SentenceTransformerEmbedder,
+    names: Iterable[str] = (),
 ) -> Tuple[List[Dict[str, Any]], int]:
-    """Score each primary claim's recurrence across the other generations'
-    embeddings. A claim is unsupported if a semantically equivalent claim
-    (cosine similarity >= RECURRENCE_SIMILARITY_THRESHOLD) recurs in fewer
-    than half of the other generations."""
+    """Score how often each primary claim recurs in the other generations.
+
+    A claim recurs in a generation if a claim there is close in wording (cosine
+    >= RECURRENCE_SIMILARITY_THRESHOLD) and also agrees with it. Wording alone
+    is not enough: "caused" and "did not cause" score 0.96. A close claim that
+    says the opposite counts as a conflict, and a generation that contains one
+    does not count as agreeing.
+
+    A claim is unsupported if it recurs in fewer than half of the other
+    generations. names are the known service names, used to tell apart claims
+    that differ only in the service.
+    """
+    names = set(names)
+    other_vectors = [
+        [(claim["text"], embedder.embed(claim["text"])) for claim in claims]
+        for claims in other_generations
+    ]
     scored_claims = []
-    unsupported = 0
     for claim in primary_claims:
-        claim_vec = embedder.embed(claim["text"])
-        recurrence_count = sum(
-            1
-            for gen_vecs in other_embeddings
-            if any(
-                _cosine_similarity(claim_vec, other_vec)
-                >= RECURRENCE_SIMILARITY_THRESHOLD
-                for other_vec in gen_vecs
-            )
-        )
-        n_other = len(other_embeddings)
-        recurrence_rate = round(recurrence_count / n_other, 3) if n_other else 0.0
-        unsupported_flag = recurrence_rate < 0.5
-        if unsupported_flag:
-            unsupported += 1
+        vector = embedder.embed(claim["text"])
+        recurrences = conflicts = 0
+        for generation in other_vectors:
+            relations = {
+                compare_claims(claim["text"], text, names)
+                for text, other in generation
+                if _cosine_similarity(vector, other) >= RECURRENCE_SIMILARITY_THRESHOLD
+            }
+            recurrences += SAME in relations and CONFLICT not in relations
+            conflicts += CONFLICT in relations
+        n_other = len(other_generations)
+        recurrence_rate = round(recurrences / n_other, 3) if n_other else 0.0
         scored_claims.append(
             {
                 "claim_id": claim["id"],
                 "text": claim["text"],
                 "claim_type": claim["type"],
-                "recurrence_count": recurrence_count,
+                "recurrence_count": recurrences,
+                "conflict_count": conflicts,
                 "n_other_generations": n_other,
                 "recurrence_rate": recurrence_rate,
-                "unsupported": unsupported_flag,
+                "unsupported": recurrence_rate < 0.5,
             }
         )
-    return scored_claims, unsupported
+    return scored_claims, sum(claim["unsupported"] for claim in scored_claims)
+
+
+def _service_names(scenario: Dict[str, Any]) -> set[str]:
+    """Service names in the scenario's telemetry. Only used to read claims."""
+    return names_in(scenario.get("observed_symptoms") or []) | {
+        scenario["target_entity"]
+    }
 
 
 def generate_and_score(
@@ -372,10 +477,10 @@ def generate_and_score(
     temperature and score self-consistency.
 
     A claim from the first ("primary") generation is treated as supported
-    if a semantically equivalent claim (cosine similarity >= 0.8) recurs in
-    at least half of the *other* n_samples - 1 generations — matching
-    GPCS's own claim-level granularity so the two methods are comparable
-    claim-for-claim, not just in aggregate.
+    if an agreeing claim (see _score_claim_recurrence) recurs in at least half
+    of the *other* n_samples - 1 generations — matching GPCS's own claim-level
+    granularity so the two methods are comparable claim-for-claim, not just in
+    aggregate.
 
     Uses GraphProvenanceClaimScorer.extract_claims for claim segmentation —
     the identical extractor GPCS uses — so the comparison is fair: the same
@@ -392,8 +497,7 @@ def generate_and_score(
 
     call_options holds the advanced/rarely-set wiring together —
     orch_addr (defaults to AGENT_ORCHESTRATOR_URL), request_logger, and
-    retrieval_results (None by default — the original Day-2 condition, no
-    retrieved evidence injected, agents reason from error_logs alone;
+    retrieval_results (None by default — no evidence reaches the agents;
     passing Day 3's raw-context or ranked-hybrid retrieval results here
     runs the identical generation+scoring pipeline against a different
     context condition — see app/research/report_runner.py).
@@ -420,15 +524,13 @@ def generate_and_score(
         },
     )
 
-    claims_per_generation = [scorer.extract_claims(g) for g in generations]
+    claims_per_generation = _extract_all_claims(scorer, generations)
     primary_claims = claims_per_generation[0]
-    other_embeddings = [
-        [embedder.embed(c["text"]) for c in claims]
-        for claims in claims_per_generation[1:]
-    ]
-
     scored_claims, unsupported = _score_claim_recurrence(
-        primary_claims, other_embeddings, embedder
+        primary_claims,
+        claims_per_generation[1:],
+        embedder,
+        _service_names(scenario),
     )
 
     total = len(scored_claims)
@@ -470,9 +572,7 @@ def _build_single_llm_prompt(
     )
     prompt = (
         f"You are investigating an incident affecting pod "
-        f"'{scenario['target_entity']}' (status: Failed).\n\n"
-        f"Observed symptoms:\n"
-        f"{scenario['observed_symptoms']}"
+        f"'{scenario['target_entity']}' (status: Unknown)."
         f"{evidence_section}\n\n"
         f"Determine the root cause. Your response MUST be a JSON object "
         f"with fields:\n"
@@ -589,9 +689,8 @@ def generate_and_score_single_llm(
     architecture, not in how "unsupported" is measured.
 
     retrieval_text should come from whatever context condition the real
-    5-agent baseline being compared against used (see
-    scripts/run_matched_compute_control.py, which formats it via
-    extract_text_from_results before calling here) — otherwise a
+    5-agent baseline being compared against used (format
+    it with evaluation.extract_text_from_results) — otherwise a
     difference in input evidence, not architecture, would explain any gap.
     """
     if n_samples < 2:
@@ -614,15 +713,13 @@ def generate_and_score_single_llm(
         request_logger,
     )
 
-    claims_per_generation = [scorer.extract_claims(g) for g in generations]
+    claims_per_generation = _extract_all_claims(scorer, generations)
     primary_claims = claims_per_generation[0]
-    other_embeddings = [
-        [embedder.embed(c["text"]) for c in claims]
-        for claims in claims_per_generation[1:]
-    ]
-
     scored_claims, unsupported = _score_claim_recurrence(
-        primary_claims, other_embeddings, embedder
+        primary_claims,
+        claims_per_generation[1:],
+        embedder,
+        _service_names(scenario),
     )
 
     total = len(scored_claims)

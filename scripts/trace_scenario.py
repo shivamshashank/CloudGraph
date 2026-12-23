@@ -99,9 +99,10 @@ from app.demo.seeding import (  # noqa: E402
     seed_scenario_data,
     teardown_benchmark_data,
     assert_semantic_store_isolated,
+    evaluation_store,
 )
 from app.demo.datasets import load_scenarios  # noqa: E402
-from app.services import graphrag_search  # noqa: E402
+from app.services.graphrag_search import graphrag_search  # noqa: E402
 from app.database.neo4j_client import neo4j_client  # noqa: E402
 from app.database.qdrant import qdrant_client  # noqa: E402
 from app.research.llm_settings import load_stored_llm_settings  # noqa: E402
@@ -155,70 +156,28 @@ def traced_call_llm(*a, **kw):
 
 gpcs.call_llm = traced_call_llm
 
-# ---- wrap: GPCS scoring, showing the arithmetic --------------------------
+# ---- wrap: GPCS verdicts, showing the evidence behind each -----------------
 S = gpcs.GraphProvenanceClaimScorer
-_real_agg, _real_score = S._aggregate_evidence_metrics, S._score_claim
-_pending = {}
-
-
-@functools.wraps(_real_agg)
-def traced_agg(self, evidence):
-    best, hop, rel, bev = _real_agg(self, evidence)
-    _pending["agg"] = dict(
-        best_score=best, min_hop=hop, avg_rel=rel, n_considered=len(evidence)
-    )
-    return best, hop, rel, bev
+_real_score = S._score_claim
 
 
 @functools.wraps(_real_score)
-def traced_score(self, evidence):
-    _pending.pop("agg", None)
+def traced_score(self, claim, evidence):
     STATE["claim_seq"] += 1
     n = STATE["claim_seq"]
-    trust, ev = _real_score(self, evidence)
-    agg = _pending.pop("agg", None)
-    log(f"  claim {n:>2}: evidence_items={len(evidence)}")
-    if agg is None:
-        raw(
-            f"        no evidence survived the {gpcs.MIN_SEMANTIC_EVIDENCE_SCORE} "
-            f"floor -> _score_claim returned 0.0 immediately"
-        )
-        raw(
-            "        (aggregation never ran, so there is no semantic/hop/reliability value)"  # noqa: E501
-        )
-        raw(f"        TRUST = 0.000   ->  UNSUPPORTED (< {self.threshold})")
-    else:
-        hop = agg["min_hop"]
-        prox = 0.0 if hop is None else 1.0 / (1.0 + hop)
-        pen = 0.0 if hop is None else self.penalty_weight * (hop * 0.05)
-        cs = self.semantic_weight * agg["best_score"]
-        cp = self.graph_weight * prox
-        cr = self.reliability_weight * agg["avg_rel"]
-        raw(
-            f"        semantic    = {agg['best_score']:.4f}  x {self.semantic_weight}  = {cs:.4f}"  # noqa: E501
-        )
-        raw(f"        min_hop     = {hop}")
-        raw(
-            f"        proximity   = 1/(1+{hop}) = {prox:.4f}  x {self.graph_weight}  = {cp:.4f}"  # noqa: E501
-        )
-        raw(
-            f"        reliability = {agg['avg_rel']:.4f}  x {self.reliability_weight}  = {cr:.4f}"  # noqa: E501
-        )
-        raw(
-            f"        penalty     = {self.penalty_weight} x ({hop} x 0.05) = -{pen:.4f}"
-        )
-        raw(
-            f"        TRUST = {cs:.4f} + {cp:.4f} + {cr:.4f} - {pen:.4f} = {trust:.4f}"
-            f"   ->  {'UNSUPPORTED' if trust < self.threshold else 'supported'}"
-            f" (threshold {self.threshold})"
-        )
+    result = _real_score(self, claim, evidence)
+    log(f"  claim {n:>2}: {result['text']}")
+    raw(f"        VERDICT = {result['verdict']}")
+    raw(f"        reason  = {result['reason']}")
+    for record in result["supporting_evidence"]:
+        raw(f"        record  = {record['id']} (hop {record['hop_distance']})")
     STATE["gpcs"].append(
-        {"n": n, "trust": trust, "unsupported": trust < self.threshold}
+        {"n": n, "trust": result["trust_score"], "unsupported": result["unsupported"]}
     )
-    return trust, ev
+    return result
 
 
-S._aggregate_evidence_metrics, S._score_claim = traced_agg, traced_score
+S._score_claim = traced_score
 
 # ---- in-cluster LLM calls -------------------------------------------------
 # The five specialists and the consensus call run INSIDE the pods, reached over
@@ -357,7 +316,7 @@ log(
 )
 
 
-def counts():
+def store_counts():
     out = {
         r["l"]: r["c"]
         for r in neo4j_client.execute_query(
@@ -374,14 +333,25 @@ def counts():
 
 
 rule("STEP 2 — INJECT SCENARIO INTO NEO4J + QDRANT")
-before = counts()
+# Everything below reads and writes the evaluation collection only. Entered by
+# hand because the steps are module-level; closed in the final `finally`.
+_eval_store = evaluation_store()
+log(f"evaluation store ready; {_eval_store.__enter__()} leftover points removed")
+before = store_counts()
 log("store contents BEFORE seeding:")
 for k, v in sorted(before.items()):
     raw(f"   {k:22} {v}")
 t = time.time()
-seed_scenario_data(scenario)
+try:
+    seed_scenario_data(scenario)
+except Exception as exc:
+    log(f"FAILED to seed: {exc}")
+    teardown_benchmark_data()
+    _eval_store.__exit__(None, None, None)
+    _fh.close()
+    sys.exit(f"seeding failed, run aborted: {exc}")
 log(f"seed_scenario_data() completed in {time.time()-t:.2f}s")
-after = counts()
+after = store_counts()
 log("store contents AFTER seeding (delta shown):")
 for k in sorted(set(before) | set(after)):
     b, a = before.get(k, 0), after.get(k, 0)
@@ -425,6 +395,10 @@ try:
     log("PASSED — vector store contains only this scenario's evidence")
 except Exception as exc:
     log(f"FAILED: {exc}")
+    teardown_benchmark_data()
+    _eval_store.__exit__(None, None, None)
+    _fh.close()
+    sys.exit(f"isolation check failed, run aborted: {exc}")
 raw("   Without this, a claim can be 'supported' by another incident's evidence.")
 raw("   That defect invalidated one full evaluation run.")
 
@@ -447,8 +421,9 @@ try:
     for i, r in enumerate(retrieval or [], 1):
         raw(f"   [{i}] score={r.get('score', '-')} :: {str(r.get('text') or r)[:150]}")
 
-    scorer = gpcs.GraphProvenanceClaimScorer(llm_settings=settings)
+    scorer = gpcs.GraphProvenanceClaimScorer(llm_settings=settings, strict=True)
     scorer.scenario_id = scenario["id"]
+    scorer.subject = scenario["target_entity"]
     log("in-cluster calls are snapshotted per generation from the pod logs")
     link(
         "STEP 4 retrieval",
@@ -526,19 +501,11 @@ try:
         "STEP 7 GPCS",
         "GPCS now scores the SAME claim list, from the SAME extraction. Only\n          the mechanism differs: self-consistency asked whether the model\n          repeated itself; GPCS asks whether the graph supports it.",  # noqa: E501
     )
-    rule("STEP 7 — GPCS SCORING (arithmetic per claim)")
-    log(
-        f"weights semantic={scorer.semantic_weight} graph={scorer.graph_weight} "
-        f"reliability={scorer.reliability_weight} penalty={scorer.penalty_weight}"
-    )
-    log(
-        f"threshold={scorer.threshold}  evidence_floor="
-        f"{gpcs.MIN_SEMANTIC_EVIDENCE_SCORE}"
-    )
-    log(f"source_reliability={gpcs.SOURCE_RELIABILITY}")
-    raw(
-        "   trust = 0.45*semantic + 0.35*proximity + 0.25*reliability - 0.15*(hop*0.05)"
-    )
+    rule("STEP 7 — GPCS VERDICTS (evidence per claim)")
+    log(f"investigating={scorer.subject}")
+    raw("   Each claim is compared with the recorded evidence, not scored by how")
+    raw("   close its service is in the graph. No record or no match means")
+    raw("   not_enough_evidence, never supported.")
     t = time.time()
     gpcs_result = scorer.score_claims(
         sc_result["generations"][0],
@@ -581,7 +548,7 @@ try:
     raw("   about the same claim and it still counts as agreement.")
     trusts = sorted({round(x["trust"], 3) for x in g})
     log(f"distinct trust scores observed: {trusts}")
-    raw("   A claim either matches evidence a hop away, or retrieves nothing at all.")
+    raw("   1.0 = supported, 0.5 = not enough evidence, 0.0 = contradicted.")
 
     link(
         "STEP 7 GPCS",
@@ -613,10 +580,11 @@ try:
         )
         log(f"  claim {x['n']:>2}: {lab.upper():<13} ({why})")
         raw(f"        {txt}")
-    counts = collections.Counter(r["label"] for r in rows)
+    label_counts = collections.Counter(r["label"] for r in rows)
     log(
-        f"consistent={counts['consistent']}  contradicted={counts['contradicted']}  "
-        f"unverifiable={counts['unverifiable']}"
+        f"consistent={label_counts['consistent']}  "
+        f"contradicted={label_counts['contradicted']}  "
+        f"unverifiable={label_counts['unverifiable']}"
     )
     evaluable = [r for r in rows if r["label"] != "unverifiable"]
     log(
@@ -681,22 +649,11 @@ try:
         raw("   zero means the flag carries no information about correctness.")
 
     rule("VERDICT")
-    raw("   On STRICTNESS, GPCS wins: it flags more claims unsupported.")
     raw(
-        f"      GPCS {gu}/{len(g)} = {gu/len(g)*100:.1f}%   vs   "
+        f"   Flagged unsupported: GPCS {gu}/{len(g)} = {gu/len(g)*100:.1f}%, "
         f"self-consistency {su}/{len(s_)} = {su/len(s_)*100:.1f}%"
     )
-    raw("")
-    raw("   On CORRECTNESS, see STEP 9. Across all 18 scenarios the answer is")
-    raw("   NEITHER: on 93 adjudicable claims (36 correct, 57 incorrect)")
-    raw("   self-consistency's flag-rate gap is -0.7 pp at precision 0.610,")
-    raw("   and GPCS's is +5.1 pp at precision 0.627,")
-    raw("   against a 0.500 base rate for flagging everything.")
-    raw("")
-    raw("   So the honest verdict is: GPCS is STRICTER, NOT SHARPER. Being")
-    raw("   rejected by GPCS carries no measurable information about whether a")
-    raw("   claim is true. One scenario cannot settle this either way; it is")
-    raw("   shown here to make the mechanism legible, not to prove the result.")
+    raw("   One run cannot show which method is more accurate.")
     FINAL = {"gpcs_unsupported": gu, "sc_unsupported": su, "n": len(g)}
 except Exception:
     import traceback
@@ -708,10 +665,11 @@ finally:
     teardown_benchmark_data()
     log("teardown_benchmark_data() done; store counts restored:")
     try:
-        for k, v in sorted(counts().items()):
+        for k, v in sorted(store_counts().items()):
             raw(f"   {k:22} {v}")
     except Exception as exc:
         raw(f"   (could not re-read stores after teardown: {exc})")
+    _eval_store.__exit__(None, None, None)
     try:
         stop_pod_followers()
     except Exception:
@@ -735,3 +693,5 @@ finally:
     _fh.close()
 
 print(f"log -> {LOGPATH}  ({FINAL})")
+if not FINAL:
+    sys.exit("the trace did not finish; see the ERROR section of the log")
