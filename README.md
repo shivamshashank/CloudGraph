@@ -169,6 +169,7 @@ Every number below is derived from the 54 run logs across 18 benchmark scenarios
 ### 2. Does either verifier track correctness?
 
 ![GPCS and self-consistency flag rates for correct versus incorrect claims](experiment-1-benchmark/results/figures/fig-discrimination.png)
+[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fshivamshashank%2FCloudGraph.svg?type=shield)](https://app.fossa.com/projects/git%2Bgithub.com%2Fshivamshashank%2FCloudGraph?ref=badge_shield)
 
 **Figure 1 — Neither verifier separates correct claims from incorrect ones.**
 A verifier that worked would show a tall orange bar beside a short blue one.
@@ -600,6 +601,9 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md) ·
 ## 📄 License & Citation
 
 MIT — see [`LICENSE`](LICENSE).
+
+
+[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fshivamshashank%2FCloudGraph.svg?type=large)](https://app.fossa.com/projects/git%2Bgithub.com%2Fshivamshashank%2FCloudGraph?ref=badge_large)
 
 ### Citing this work
 
