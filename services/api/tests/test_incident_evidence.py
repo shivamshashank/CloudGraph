@@ -1,11 +1,11 @@
-"""Tests for picking the evidence of a whole-system incident.
+"""Tests for picking the evidence of an incident.
 
 Users complain about web, which calls cart and ads. Cart calls stock, the cause.
 """
 
 import pytest
 
-from app.research import evaluation, report_runner
+from app.research.diagnosis import evidence_lines
 from app.retrieval import incident_evidence
 from app.retrieval.incident_evidence import (
     add_from_graph,
@@ -13,6 +13,7 @@ from app.retrieval.incident_evidence import (
     hybrid_evidence,
     paths_from_symptom,
     rank_evidence,
+    raw_evidence,
     search_evidence,
 )
 from app.services.semantic_store import EvidenceUnavailableError
@@ -176,24 +177,24 @@ def test_missing_lines_or_links_stop_the_run(stores):
         search_evidence(SCENARIO)
 
 
-def test_the_runner_uses_these_for_whole_system_incidents(stores):
-    """The older search looks for pods, which these incidents do not have."""
-    del stores
-    pick = report_runner._retrieval_results_for_condition  # pylint: disable=W0212
-    assert pick("search", SCENARIO) == search_evidence(SCENARIO)
-    assert pick("hybrid", SCENARIO) == hybrid_evidence(SCENARIO)
-    assert pick("none", SCENARIO) is None
+def _node(label, **properties):
+    return {"id": "1", "labels": [label], "properties": properties}
 
 
-def test_raw_evidence_has_no_repeats(monkeypatch):
-    """Lines found in both stores used to be returned twice."""
-    row = {"id": "1", "labels": ["Log"], "properties": {"message": "line a"}}
-    hits = [{"id": "x", "text": "line a"}, {"id": "y", "text": "line b"}]
-    monkeypatch.setattr(evaluation.neo4j_client, "driver", object())
+def test_raw_evidence_is_every_line_and_nothing_else(monkeypatch):
+    """Services and the incident itself are stored too, but say nothing."""
+    nodes = [
+        _node("Service", name="cart"),
+        _node("Log", message="log [cart] refused", timestamp=7),
+        _node("Metric", message="metric cart_cpu: mean 1", timestamp=9),
+    ]
     monkeypatch.setattr(
-        evaluation.neo4j_client, "execute_query", lambda *_args: [dict(row)]
+        incident_evidence.neo4j_client, "execute_query", lambda _q, _p: nodes
     )
-    monkeypatch.setattr(evaluation.semantic_store, "search", lambda *_a, **_k: hits)
-    found = evaluation.run_raw_context_search("x", scenario_id="orca-1")
-    texts = [hit.get("text") or hit["properties"]["message"] for hit in found]
-    assert texts == ["line a", "line b"]
+    found = raw_evidence({"id": "orca-1", "evidence": [{}] * 2})
+    assert evidence_lines(found) == [
+        "log [cart] refused (at 7)",
+        "metric cart_cpu: mean 1",
+    ]
+    with pytest.raises(EvidenceUnavailableError, match="2 of 3 lines"):
+        raw_evidence({"id": "orca-1", "evidence": [{}] * 3})

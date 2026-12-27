@@ -7,6 +7,7 @@ in the right direction, and everything it says about that call matches. That the
 two services call each other is not enough: "12% failed" is false if 99% did.
 """
 
+import itertools
 import re
 from dataclasses import dataclass
 from typing import Iterable, Optional
@@ -48,6 +49,8 @@ _CEASED = re.compile(
     r"(?<![\w-])(?:ceased|stopped|vanished|disappeared)(?: entirely| completely)?"
     r"(?![\w-])"
 )
+# What may stand before each number of "rose sharply from 1 before to 2".
+_FROM_TO = (r"(?:\s+[a-z]+){0,3}\s+from\s+", r"(?:\s+[a-z]+){0,3}\s+to\s+")
 # A time that moved less than this stayed the same. From the second on, it slowed.
 _STEADY, _SLOWER = 1.1, 1.5
 _SLOWED = re.compile(r"(?<![\w-])(?:slowed|slower|delayed)(?: down)?(?![\w-])")
@@ -189,6 +192,31 @@ def _take_values(text: str) -> tuple[dict[str, list[_Value]], str]:
     return values, _VALUES.sub(" ", text)
 
 
+def _word_against_numbers(text: str) -> bool:
+    """Whether a claim says "fell from 0.7 s to 17 s", or "rose" for a fall.
+
+    With several numbers in a claim, "fell" is only about the pair that follows it.
+    """
+    text = _PERCENTILE.sub(" latency ", _EPOCH.sub(" ", text))
+    for words, sign in ((_UP, 1), (_DOWN, -1)):
+        for word in words.finditer(text):
+            rest = text[word.end() :]
+            pair = list(itertools.islice(_VALUES.finditer(rest), 2))
+            if len(pair) < 2 or pair[0]["count"] and _SLOWED.search(word[0]):
+                continue
+            gaps = rest[: pair[0].start()], rest[pair[0].end() : pair[1].start()]
+            if not all(map(re.fullmatch, _FROM_TO, gaps)):
+                continue
+            first, second = (
+                float((m["share"] or m["time"] or m["count"]).replace(",", ""))
+                * (0.001 if (m["unit"] or "").startswith("m") else 1)
+                for m in pair
+            )
+            if (second - first) * sign < 0:
+                return True
+    return False
+
+
 def _check_values(
     values: dict[str, list[_Value]], text: str, fact: CallFact
 ) -> tuple[Optional[bool], str]:
@@ -263,9 +291,11 @@ def check_call(
     label = f"{pairs[0][0]} -> {pairs[0][1]}"
     if fact is None:
         return None, f"no call {label} is recorded", []
+    opposite = _word_against_numbers(rest)
     values, rest = _take_values(rest)
     if values:
         right, reason = _check_values(values, rest, fact)
+        right = right and not opposite
         if "count" in values and _CEASED.search(rest):
             right = bool(right and fact.count and fact.count[1] == 0)
             rest = _CEASED.sub(" ", rest)

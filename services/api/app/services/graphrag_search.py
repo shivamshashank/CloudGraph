@@ -1,13 +1,7 @@
 """GraphRAG search — keyword/vector/hybrid retrieval over the Neo4j graph
 and Qdrant semantic index.
 
-Lives outside app.main deliberately: app.research.report_runner and
-app.research.evaluation both need to call this as GPCS's semantic-search
-evidence source (see GraphProvenanceClaimScorer.score_claims' search_func
-contract), and app.main imports app.routers.report which imports
-report_runner — importing app.main from either of those would cycle. This
-module has no dependency on app.main or the routers package, so both sides
-can import it directly at module scope.
+Not part of app.main, so other modules can search without importing the whole app.
 """
 
 import time

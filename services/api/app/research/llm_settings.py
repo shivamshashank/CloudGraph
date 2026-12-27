@@ -1,8 +1,7 @@
-"""Shared helper for reading the LLM provider/key/model saved via the
-Settings UI, so research/evaluation code paths (benchmark, self-consistency)
-can use whatever key the user has configured without ever needing it typed
-into a chat session or an env var by hand — it only travels
-UI -> Neo4j -> here -> the orchestrator request.
+"""Reads the LLM provider, key and model saved via the Settings page.
+
+The key only travels from the page to Neo4j to here to the orchestrator request, so
+it never has to be typed into a chat session or an environment variable.
 """
 
 import contextlib

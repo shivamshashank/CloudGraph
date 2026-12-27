@@ -3,7 +3,7 @@
 import pytest
 
 from app.database.neo4j_client import neo4j_client
-from app.research.gcp import GraphConfidencePropagator
+from app.research.gcp import GraphConfidencePropagator, GraphUnavailableError
 
 
 def test_gcp_initial_confidence_assignment():
@@ -119,3 +119,11 @@ def test_propagation_ignores_neighbours_outside_the_scored_subgraph():
 
     assert "z" not in result, "unscored neighbour must not be added to the result"
     assert result["b"] > 0.0, "propagation to in-subgraph neighbours still happens"
+
+
+def test_gcp_refuses_to_answer_without_a_graph(monkeypatch):
+    """It used to return a confident 0.80. Callers catch RuntimeError."""
+    monkeypatch.setattr(neo4j_client, "driver", None)
+    with pytest.raises(GraphUnavailableError):
+        GraphConfidencePropagator().run_propagation("some-pod")
+    assert issubclass(GraphUnavailableError, RuntimeError)

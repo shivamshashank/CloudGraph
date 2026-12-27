@@ -230,51 +230,6 @@ def test_context_comparison_endpoint_returns_multiple_payloads(monkeypatch):
     assert any(item["config"] == "agent-context" for item in body["comparisons"])
 
 
-def test_benchmark_summary_endpoint_returns_benchmark_metadata(monkeypatch):
-    """Verify benchmark summary returns dataset split and baselines after run."""
-    monkeypatch.setattr(neo4j_client, "execute_query", lambda *args, **kwargs: [])
-    run_res = client.post("/api/v1/benchmark/run")
-    assert run_res.status_code == 200
-    assert run_res.json()["status"] == "success"
-
-    response = client.get("/api/v1/benchmark/summary")
-    assert response.status_code == 200
-
-    body = response.json()
-    assert body["status"] == "success"
-    assert body["has_run"] is True
-    assert body["dataset"] == "CloudGraph incident benchmark v1"
-    assert body["split"] == "70/30"
-    assert isinstance(body["notes"], list)
-    assert isinstance(body["baselines"], list)
-    assert len(body["baselines"]) >= 3
-    assert all("baseline" in item for item in body["baselines"])
-
-
-def test_benchmark_export_endpoint_supports_json_and_csv(monkeypatch):
-    """Verify benchmark export returns valid JSON and CSV payloads."""
-    monkeypatch.setattr(neo4j_client, "execute_query", lambda *args, **kwargs: [])
-    client.post("/api/v1/benchmark/run")
-    json_response = client.get("/api/v1/benchmark/export?format=json")
-    assert json_response.status_code == 200
-    assert json_response.headers["content-type"].startswith("application/json")
-    assert json_response.json()["status"] == "success"
-    assert json_response.json()["dataset"] == "CloudGraph incident benchmark v1"
-
-    csv_response = client.get("/api/v1/benchmark/export?format=csv")
-    assert csv_response.status_code == 200
-    assert csv_response.headers["content-type"].startswith("text/csv")
-    assert (
-        "attachment; filename=cloudgraph-benchmark-results.csv"
-        in csv_response.headers["content-disposition"]
-    )
-    csv_text = csv_response.text
-    assert csv_text.startswith(
-        "baseline,accuracy,precision,recall,f1,hallucination_rate,latency_ms"
-    )
-    assert "GraphRAG + Agents + GCP + GPCS" in csv_text
-
-
 def test_investigation_trigger_uses_retrieval_context_when_available(monkeypatch):
     """Verify that the trigger endpoint utilizes GraphRAG context when active."""
 

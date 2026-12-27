@@ -77,14 +77,9 @@ spec:
               port: http
             initialDelaySeconds: 30
             periodSeconds: 15
-            # A real 25-scenario report run does substantial synchronous
-            # work in-process (real Neo4j graph traversal, real LLM claim
-            # extraction, growing in-memory accumulator state) — the
-            # default 1s probe timeout was verified live to be too tight
-            # under that real load, causing kubelet to SIGKILL the pod
-            # mid-run and silently discard all in-memory report progress
-            # (report_runner.py's job state is intentionally in-memory
-            # only, so a kill mid-run is unrecoverable, not just a blip).
+            # An investigation does real work in this process (graph walks, claim
+            # checks). The default 1s was too tight under load, and the pod was
+            # killed in the middle of one.
             timeoutSeconds: 10
             failureThreshold: 5
           readinessProbe:

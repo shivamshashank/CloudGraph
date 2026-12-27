@@ -62,6 +62,7 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
 
 # =============================================================================
 # Binaries
@@ -77,5 +78,6 @@ package-lock.json
 yarn.lock
 
 # Built from the public OpenRCA 2.0 dataset by build_openrca_scenarios.py
-experiment-4-agents-openrca/data/
-experiment-4-agents-openrca/results/stand-in*/
+experiment/data/
+# Free rehearsals with the stand-in LLM
+experiment/rehearsal*/

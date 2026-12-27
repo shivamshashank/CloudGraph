@@ -89,9 +89,7 @@ repos:
           - pytest
           - sentence-transformers
           - httpx
-          - pandas
           - numpy==2.4.6
-          - matplotlib==3.11.1
 
   # ===================================================================
   # HTML, CSS, JS
@@ -130,7 +128,7 @@ repos:
         args: [--fix]
         # Trace documents reproduce captured LLM request/response bodies
         # verbatim. Reformatting them would alter the evidence.
-        exclude: ^(experiment-[12]-[a-z-]+/traces/.*TRACE|experiment-4-[a-z-]+/results/.*/traces/)
+        exclude: ^experiment/.*/traces/
 
   - repo: local
     hooks:

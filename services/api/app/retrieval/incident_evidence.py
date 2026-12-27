@@ -1,7 +1,8 @@
-"""Picks the evidence of a whole-system incident for each condition.
+"""Picks the evidence of an incident for each condition.
 
-"search" and "hybrid" rank the same lines in the same way, by meaning and by how
-much they changed, and return the same number. Hybrid also uses the service graph:
+"raw" returns everything recorded, not ranked. "search" and "hybrid" rank the same
+lines in the same way, by meaning and by how much they changed, and return the same
+number. Hybrid also uses the service graph:
 it follows the calls from the symptom to every service it picks, and for each call
 that got worse it checks the service that was called. Any difference between the two
 therefore comes from the graph.
@@ -32,6 +33,13 @@ MATCH (caller)-[:GENERATES]->(call:Trace {callee: callee.name})
 RETURN symptom.name AS symptom, caller.name AS caller, callee.name AS callee,
        call.id AS id, call.change AS change
 ORDER BY id
+"""
+
+_EVERYTHING = """
+MATCH (n {scenario_id: $scenario_id})
+WHERE n.is_benchmark = true
+RETURN labels(n) AS labels, properties(n) AS properties, elementId(n) AS id
+ORDER BY labels, n.name, n.id
 """
 
 
@@ -154,6 +162,20 @@ def _all_lines(scenario: dict[str, Any]) -> list[dict[str, Any]]:
             f"for {scenario['id']}"
         )
     return hits
+
+
+def raw_evidence(scenario: dict[str, Any]) -> list[dict[str, Any]]:
+    """The "raw" condition: everything stored for the incident, not ranked."""
+    try:
+        nodes = neo4j_client.execute_query(_EVERYTHING, {"scenario_id": scenario["id"]})
+    except NEO4J_CONNECTION_ERRORS as exc:
+        raise EvidenceUnavailableError(f"could not read the evidence: {exc}") from exc
+    found = sum("message" in node["properties"] for node in nodes)
+    if found != len(scenario["evidence"]):
+        raise EvidenceUnavailableError(
+            f"{found} of {len(scenario['evidence'])} lines stored for {scenario['id']}"
+        )
+    return [dict(node) for node in nodes]
 
 
 def search_evidence(

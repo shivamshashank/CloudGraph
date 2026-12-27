@@ -74,6 +74,25 @@ def _evidence():
         # The callers saw this, but shipping's own reading says otherwise.
         ("The latency of shipping rose from 0.00366 s to 1.69 s", NOT_ENOUGH),
         ("The latency of shipping rose from 0.00366 s to 9.99 s", CONTRADICTED),
+        # The numbers are right, but the word next to them is not.
+        (
+            "checkout -> shipping fell from 0.00366 s to 1.69 s with 0.0% failing",
+            CONTRADICTED,
+        ),
+        (
+            "checkout -> shipping rose from 0.00366 s to 1.69 s with 0.0% failing",
+            SUPPORTED,
+        ),
+        (
+            "frontend -> user failures fell from 0.0% before to 99.4% after, with p90 "
+            "latency falling from 0.000431 s to 0.0000228 s",
+            CONTRADICTED,
+        ),
+        (
+            "frontend -> user failures rose from 0.0% before to 99.4% after, with p90 "
+            "latency falling from 0.431 ms to 0.0000228 s",
+            SUPPORTED,
+        ),
         # Nothing recorded, or a part that cannot be checked.
         ("user -> frontend went from 0.0% failing to 99.4%", NOT_ENOUGH),
         ("cart -> stock went from 0.0% failing to 99.4%", NOT_ENOUGH),

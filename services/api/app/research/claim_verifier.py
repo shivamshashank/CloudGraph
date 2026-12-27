@@ -923,14 +923,6 @@ def is_measurement(text: str) -> bool:
     return bool(_METRIC_LINE.match(text.strip()))
 
 
-def names_in(texts: Iterable[str]) -> set[str]:
-    """Service names mentioned in telemetry lines."""
-    index = EvidenceIndex()
-    for text in texts:
-        index.add_text(text, {})
-    return index.names
-
-
 SAME = "same"
 CONFLICT = "conflict"
 DIFFERENT = "different"

@@ -39,11 +39,9 @@ from app.schemas import (
 from app.routers.telemetry import router as telemetry_router
 from app.routers.otlp import router as otlp_router
 from app.routers.webhooks import router as webhooks_router
-from app.routers.benchmark import router as benchmark_router
 from app.routers.incidents import router as incidents_router
 from app.routers.settings import router as settings_router
 from app.routers.logs import router as logs_router
-from app.routers.report import router as report_router
 from app.helpers import (
     build_relevant_evidence,
     build_retrieval_context_for_investigation,
@@ -88,11 +86,9 @@ app.add_middleware(
 app.include_router(telemetry_router)
 app.include_router(otlp_router)
 app.include_router(webhooks_router)
-app.include_router(benchmark_router)
 app.include_router(incidents_router)
 app.include_router(settings_router)
 app.include_router(logs_router)
-app.include_router(report_router)
 
 
 @app.get("/health")
@@ -622,10 +618,7 @@ def context_comparison(payload: GraphRAGSearchPayload):
 @app.post("/api/v1/graphrag/search")
 def _graphrag_search_route(payload: GraphRAGSearchPayload, method: str | None = None):
     """Search graphrag context by keyword, semantic vector, or hybrid
-    ranking. Thin route wrapper — the real logic lives in
-    app.services.graphrag_search so app.research.report_runner/
-    evaluation can call it directly without importing this module
-    (which would cycle back through app.routers.report).
+    ranking. The logic lives in app.services.graphrag_search.
     """
     return graphrag_search(payload, method)
 

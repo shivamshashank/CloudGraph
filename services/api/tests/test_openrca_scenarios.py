@@ -8,9 +8,9 @@ import json
 
 import pytest
 
-from app.demo import datasets, seeding, system_seeding
-from app.research import self_consistency
+from app.demo import seeding
 from app.research.claim_verifier import EvidenceIndex
+from app.research.diagnosis import build_incident
 from app.services.semantic_store import EvidenceUnavailableError
 from scripts import build_openrca_scenarios as build
 
@@ -142,7 +142,7 @@ def test_agents_are_told_the_symptom_service_not_the_cause(scenario):
     assert "on web. Page 1: " in scenario["query"]
     # A page address often names the service behind the page.
     assert "cart" not in scenario["query"] and "/" not in scenario["query"]
-    request = json.dumps(self_consistency.build_incident_request(scenario, None))
+    request = json.dumps(build_incident(scenario, None))
     services = ", ".join(scenario["services"])
     assert services in request and "stock" in services
     assert "stock" not in request.replace(services, "")
@@ -254,23 +254,23 @@ def _stored(monkeypatch):
     """Record what would be written to Neo4j and Qdrant."""
     queries, documents = [], []
     monkeypatch.setattr(
-        system_seeding.neo4j_client,
+        seeding.neo4j_client,
         "execute_query",
         lambda query, params=None: queries.append((query, params)) or [],
     )
     monkeypatch.setattr(
-        system_seeding.semantic_store,
+        seeding.semantic_store,
         "index_document",
         lambda **document: documents.append(document),
     )
-    monkeypatch.setattr(system_seeding.semantic_store, "persist", lambda: None)
+    monkeypatch.setattr(seeding.semantic_store, "persist", lambda: None)
     return queries, documents
 
 
 def test_graph_and_vector_store_hold_the_same_evidence(scenario, stored):
     """Retrieval methods may differ only in what they pick from it."""
     queries, documents = stored
-    seeding.seed_scenario_data(scenario)
+    seeding.seed_incident(scenario)
     in_graph = {
         item["id"]: item["text"]
         for _, params in queries
@@ -283,9 +283,9 @@ def test_graph_and_vector_store_hold_the_same_evidence(scenario, stored):
 
 
 def test_real_calls_are_stored_as_links(scenario, stored):
-    """The older scenarios had one service and no links to follow."""
+    """Hybrid evidence follows them."""
     queries, _ = stored
-    seeding.seed_scenario_data(scenario)
+    seeding.seed_incident(scenario)
     (calls,) = [params["calls"] for query, params in queries if ":CALLS]" in query]
     assert {(c["caller"], c["callee"]) for c in calls} == {
         ("web", "cart"),
@@ -299,13 +299,8 @@ def test_a_storage_failure_stops_an_evaluation(scenario, stored, monkeypatch):
     def _down(*_args):
         raise ConnectionError("down")
 
-    monkeypatch.setattr(system_seeding.neo4j_client, "execute_query", _down)
-    monkeypatch.setattr(system_seeding.semantic_store, "strict", True)
+    monkeypatch.setattr(seeding.neo4j_client, "execute_query", _down)
+    monkeypatch.setattr(seeding.semantic_store, "strict", True)
     with pytest.raises(EvidenceUnavailableError, match="could not seed the graph"):
-        seeding.seed_scenario_data(scenario)
+        seeding.seed_incident(scenario)
     assert not stored[1]
-
-
-def test_incidents_are_dated_to_the_end_of_the_fault(scenario):
-    """Otherwise all evidence from after the fault would count as new."""
-    assert datasets.scenario_incident_time(scenario) == FAULT + 299

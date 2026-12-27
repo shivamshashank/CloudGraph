@@ -226,29 +226,17 @@ def call_llm(
     return None
 
 
-class ClaimScoringError(RuntimeError):
-    """Raised in strict mode when a claim could not be checked properly."""
-
-
 class GraphProvenanceClaimScorer:
     """Implementation of Graph-Provenance Claim Scoring."""
 
     def __init__(
         self,
         llm_settings: dict[str, str] | None = None,
-        scenario_id: str | None = None,
-        strict: bool = False,
         subject: str | None = None,
     ):
         # The resource under investigation. Claims often leave it out ("CPU rose
         # to 37.52"), and it is where the graph walk starts.
         self.subject = subject
-        # Scopes retrieval to one scenario. Unscoped, a claim can be "supported"
-        # by another incident's evidence, which would invalidate the ablation.
-        self.scenario_id = scenario_id
-        # Evaluation runs set strict: a failed evidence lookup raises instead of
-        # scoring the claim as if there had been no evidence.
-        self.strict = strict
         self._evidence_errors: list[str] = []
         # How extract_claims last split its text: "llm" or "sentence_split".
         self.last_extraction_method: str | None = None
@@ -276,7 +264,7 @@ class GraphProvenanceClaimScorer:
         is an LLM call, so re-extracting the same text yields a different
         claim count and different text under the same positional "claim-N"
         id, and an id-based join across the two silently pairs unrelated
-        claims (see self_consistency.generate_and_score's extracted_claims).
+        claims.
         """
         extraction = "supplied"
         if claims is None:
@@ -290,10 +278,6 @@ class GraphProvenanceClaimScorer:
 
         self._evidence_errors = []
         evidence = self._collect_evidence(claims, search_func)
-        if self._evidence_errors and self.strict:
-            raise ClaimScoringError(
-                "evidence lookup failed: " + "; ".join(self._evidence_errors)
-            )
         scored_claims = [self._score_claim(claim, evidence) for claim in claims]
 
         total = len(scored_claims)
@@ -483,7 +467,6 @@ class GraphProvenanceClaimScorer:
                 entity,
                 depth=2,
                 limit=MAX_GRAPH_RECORDS,
-                scenario_id=self.scenario_id,
             )
             for node in nodes:
                 properties = node.get("properties") or {}
@@ -521,9 +504,7 @@ class GraphProvenanceClaimScorer:
         seen: set[str],
     ) -> None:
         try:
-            payload = GraphRAGSearchPayload(
-                query=claim, depth=2, method="vector", scenario_id=self.scenario_id
-            )
+            payload = GraphRAGSearchPayload(query=claim, depth=2, method="vector")
             for item in search_func(payload, method="vector").get("results") or []:
                 text = str(item.get("detail") or "")
                 if not text or text in seen:

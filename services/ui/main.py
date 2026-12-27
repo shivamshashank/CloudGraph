@@ -10,18 +10,14 @@ PORT = int(os.environ.get("PORT", 3000))
 # The target API url (e.g. from environment or default local)
 API_URL = os.environ.get("REACT_APP_API_URL", "http://localhost:8080").rstrip("/")
 
-# Endpoints that fan out to the LLM and take minutes; everything else fails fast.
+# Requests that fan out to the LLM and take minutes; everything else fails fast.
 _LONG_RUNNING_TIMEOUT = int(os.environ.get("PROXY_LONG_TIMEOUT", "900"))
-_LONG_RUNNING_PREFIXES = (
-    "/api/v1/investigations/",
-    "/api/v1/benchmark/run",
-    "/api/v1/research/report",
-)
+_LONG_RUNNING_PREFIX = "/api/v1/investigations/"
 
 
 def _is_long_running(path: str) -> bool:
     """True when the proxied path is an LLM-backed, long-running operation."""
-    return path.startswith(_LONG_RUNNING_PREFIXES)
+    return path.startswith(_LONG_RUNNING_PREFIX)
 
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
