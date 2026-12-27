@@ -1,4 +1,4 @@
-"""Tests for the rule that picks the incidents of experiment 4."""
+"""Tests for the rule that picks the incidents of the experiment."""
 
 import importlib.util
 import sys

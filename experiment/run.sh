@@ -24,13 +24,16 @@ commit=$(git -C "$root" rev-parse HEAD)
 [ -z "$(git -C "$root" status --porcelain)" ] || commit="$commit with changes"
 
 cleanup() {
-  docker rm -f "$name-neo4j" "$name-qdrant" >/dev/null 2>&1 || true
+  docker rm -f "$name-neo4j" "$name-qdrant" "$name-image" >/dev/null 2>&1 || true
   docker network rm "$name" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 cleanup
 
 docker build -q -t "$image" "$root/services/api" >/dev/null
+# A stopped container keeps the image. Docker or Kubernetes may clear unused ones
+# when the disk is nearly full, also between two steps of this script.
+docker create --name "$name-image" "$image" true >/dev/null
 docker network create "$name" >/dev/null
 docker run -d --name "$name-neo4j" --network "$name" -e NEO4J_AUTH=none \
   neo4j:5.18.0-community >/dev/null
@@ -51,3 +54,5 @@ in_container run --data /exp/data --out "/exp/$out" --incidents "/exp/$list" \
 in_container score --data /exp/data --out "/exp/$out"
 script=write_traces.py
 in_container --data /exp/data --out "/exp/$out"
+script=run_experiment.py
+in_container pack --data /exp/data --out "/exp/$out"

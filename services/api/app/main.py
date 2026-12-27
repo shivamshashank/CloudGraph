@@ -9,7 +9,7 @@ import traceback
 from typing import Any
 import uuid
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import requests
@@ -63,6 +63,14 @@ async def lifespan(_app: FastAPI):
 
 logger = logging.getLogger(__name__)
 
+# Websites that may call the API directly, separated by commas. The bundled UI does not
+# need to be here: its server passes the calls on.
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("CLOUDGRAPH_ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+]
+
 app = FastAPI(title="CloudGraph Ingestion Engine", version="1.0.0", lifespan=lifespan)
 
 
@@ -77,11 +85,26 @@ def debug_exception_handler(request, exc):
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=ALLOWED_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def refuse_other_websites(request: Request, call_next):
+    """Stop a web page from changing data through a visitor's browser.
+
+    A browser names the page in Origin. The bundled UI removes it from requests of
+    its own pages, and programs do not send it. There is no login, so the API must
+    still not be reachable from outside.
+    """
+    origin = request.headers.get("origin")
+    changes = request.method not in ("GET", "HEAD", "OPTIONS")
+    if changes and origin and origin not in ALLOWED_ORIGINS:
+        return JSONResponse(status_code=403, content={"detail": "unknown website"})
+    return await call_next(request)
+
 
 app.include_router(telemetry_router)
 app.include_router(otlp_router)
@@ -382,7 +405,8 @@ def _investigate_pod(  # pylint: disable=too-many-locals
             root_cause_confidence: $root_cause_conf,
             recommendation_confidence: $rec_conf,
             assigned: $assigned,
-            error_logs: $error_logs
+            error_logs: $error_logs,
+            source: "ai_diagnosis"
         })
         WITH i
         MATCH (p:Pod) WHERE elementId(p) = $pod_id
@@ -404,21 +428,8 @@ def _investigate_pod(  # pylint: disable=too-many-locals
         },
     )
 
-    semantic_store.index_document(
-        incident_id,
-        (
-            f"incident {analysis['title']} {analysis['cause']} "
-            f"{analysis['recommendation']}"
-        ),
-        {
-            "type": "incident",
-            "label": "Incident",
-            "name": analysis["title"],
-            "status": "Active",
-            "root_cause_confidence": gcp_res["root_cause"],
-            "recommendation_confidence": gcp_res["recommendation"],
-        },
-    )
+    # The diagnosis itself is not made searchable. The next one would find it and
+    # quote it as evidence.
     semantic_store.index_document(
         pod["id"],
         (
@@ -657,9 +668,9 @@ def graphrag_retrieve(payload: GraphRAGSearchPayload, method: str | None = None)
 
 @app.post("/api/v1/demo/reset")
 def reset_demo():
-    """Clear all nodes and relationships in the Neo4j database graph."""
+    """Clear the graph. The saved LLM settings stay."""
     try:
-        neo4j_client.execute_query("MATCH (n) DETACH DELETE n")
+        neo4j_client.execute_query("MATCH (n) WHERE NOT n:Settings DETACH DELETE n")
         return {"status": "success", "message": "Graph cleared"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e

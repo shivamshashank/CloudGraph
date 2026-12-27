@@ -1,16 +1,9 @@
 # Traces
 
-| Incident | System | Condition | Right service | True |
-|---|---|---|---|---|
-| orca-ea51c5a3 | hs | [raw](orca-ea51c5a3-raw.md) | 3 of 3 | geo |
-| orca-ea51c5a3 | hs | [search](orca-ea51c5a3-search.md) | 3 of 3 | geo |
-| orca-ea51c5a3 | hs | [hybrid](orca-ea51c5a3-hybrid.md) | 3 of 3 | geo |
-| orca-ea51c5a3 | hs | [single](orca-ea51c5a3-single.md) | 2 of 3 | geo |
-| orca-cd4a7473 | ts | [raw](orca-cd4a7473-raw.md) | 3 of 3 | ts-preserve-service, ts-security-service |
-| orca-cd4a7473 | ts | [search](orca-cd4a7473-search.md) | 3 of 3 | ts-preserve-service, ts-security-service |
-| orca-cd4a7473 | ts | [hybrid](orca-cd4a7473-hybrid.md) | 3 of 3 | ts-preserve-service, ts-security-service |
-| orca-cd4a7473 | ts | [single](orca-cd4a7473-single.md) | 3 of 3 | ts-preserve-service, ts-security-service |
-| orca-b39a0a56 | ts | [raw](orca-b39a0a56-raw.md) | 3 of 3 | ts-admin-basic-info-service |
-| orca-b39a0a56 | ts | [search](orca-b39a0a56-search.md) | 3 of 3 | ts-admin-basic-info-service |
-| orca-b39a0a56 | ts | [hybrid](orca-b39a0a56-hybrid.md) | 3 of 3 | ts-admin-basic-info-service |
-| orca-b39a0a56 | ts | [single](orca-b39a0a56-single.md) | 3 of 3 | ts-admin-basic-info-service |
+How many tries named the right service, per method.
+
+| Incident | System | True cause | Fault type | raw | search | hybrid | single |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| [orca-ea51c5a3](orca-ea51c5a3.md) | hs | geo | service_down | 3 of 3 | 3 of 3 | 3 of 3 | 2 of 3 |
+| [orca-cd4a7473](orca-cd4a7473.md) | ts | ts-preserve-service, ts-security-service | request_altered, request_altered | 3 of 3 | 3 of 3 | 3 of 3 | 3 of 3 |
+| [orca-b39a0a56](orca-b39a0a56.md) | ts | ts-admin-basic-info-service | code_slow | 3 of 3 | 3 of 3 | 3 of 3 | 3 of 3 |

@@ -15,6 +15,14 @@ window.CloudGraph = {
   addLogLine: null,
   renderGraph: null,
   showToast: null,
+  // Text for use inside HTML. Logs, names and model answers can hold any characters.
+  escapeHtml: (value) =>
+    String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;"),
 };
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -276,7 +284,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (type === "error") icon = "❌";
     else if (type === "success") icon = "✅";
 
-    toast.innerHTML = `<span class="toast-icon">${icon}</span><span class="toast-msg">${message}</span>`;
+    toast.innerHTML = `<span class="toast-icon">${icon}</span><span class="toast-msg">${window.CloudGraph.escapeHtml(message)}</span>`;
     container.appendChild(toast);
 
     // Trigger transition

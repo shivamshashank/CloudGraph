@@ -68,6 +68,12 @@ class ProxyAndStaticHandler(http.server.SimpleHTTPRequestHandler):
 
     def proxy_request(self, method):
         """Proxy the HTTP request to the backend API."""
+        # Another website must not be able to change data through a visitor's browser.
+        origin = self.headers.get("Origin")
+        if origin and origin.split("://")[-1] != self.headers.get("Host"):
+            self.send_error(403, "Request from another website")
+            return
+
         # Reconstruct the target API url
         target_url = API_URL + self.path
 
@@ -78,7 +84,7 @@ class ProxyAndStaticHandler(http.server.SimpleHTTPRequestHandler):
         # Reconstruct headers to send to target
         headers = {}
         for key, val in self.headers.items():
-            if key.lower() not in ["host", "content-length"]:
+            if key.lower() not in ["host", "origin", "content-length"]:
                 headers[key] = val
 
         # Create request

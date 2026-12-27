@@ -66,6 +66,7 @@ class GraphTraversalRetriever:
             OR seed.name = $seed_id
           )
         OPTIONAL MATCH (seed)-[:AFFECTED_BY|AFFECTS]-(seed_incident:Incident)
+        WHERE coalesce(seed_incident.source, '') <> 'ai_diagnosis'
         WITH seed, head(collect(seed_incident)) AS seed_incident
         WITH seed, seed_incident,
              coalesce(
@@ -92,6 +93,9 @@ class GraphTraversalRetriever:
              ) AS window_end
         MATCH path = (seed)-[:{RELATIONSHIP_TYPES}*1..{depth}]-(context)
         WHERE context <> seed
+          AND none(path_node IN tail(nodes(path)) WHERE
+            coalesce(path_node.source, '') = 'ai_diagnosis'
+          )
           AND all(path_node IN nodes(path) WHERE
             $scenario_id IS NULL OR path_node.scenario_id = $scenario_id
           )

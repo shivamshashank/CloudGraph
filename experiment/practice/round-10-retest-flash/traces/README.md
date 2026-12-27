@@ -1,6 +1,8 @@
 # Traces
 
-| Incident | System | Condition | Right service | True |
-|---|---|---|---|---|
-| orca-3a70c091 | ts | [hybrid](orca-3a70c091-hybrid.md) | 3 of 3 | ts-station-service |
-| orca-03ab8dcf | ts | [hybrid](orca-03ab8dcf-hybrid.md) | 0 of 3 | ts-travel-plan-service |
+How many tries named the right service, per method.
+
+| Incident | System | True cause | Fault type | hybrid |
+| --- | --- | --- | --- | --- |
+| [orca-3a70c091](orca-3a70c091.md) | ts | ts-station-service | network_cut | 3 of 3 |
+| [orca-03ab8dcf](orca-03ab8dcf.md) | ts | ts-travel-plan-service | request_delay | 0 of 3 |

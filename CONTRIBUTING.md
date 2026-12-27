@@ -138,13 +138,7 @@ integration tests:
 cd services/api
 .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
 
-# Full suite, serially — measured at ~32 minutes on this project's suite
-.venv/bin/pytest tests/ -q
-
-# Parallel across CPU cores. Measured 2026-08-12: 123 tests in ~28 minutes
-# with -n auto, reproduced across two full runs. A single slow test (the
-# real multi-baseline benchmark evaluation) sets a floor xdist can't
-# parallelize away, so don't expect much better than this.
+# Parallel across CPU cores, a few minutes
 .venv/bin/pytest tests/ -q -n auto
 ```
 

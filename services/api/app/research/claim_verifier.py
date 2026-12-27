@@ -62,8 +62,8 @@ _METRIC = re.compile(
 _METRIC_KEYS = tuple(_METRIC_WORDS)
 
 # What a node's Prometheus-style name measures. Other names are ignored on
-# purpose: live discovery writes random "pod_cpu_utilization_ratio" values
-# (k8s_discovery._simulate_pod_metrics), which are not evidence.
+# purpose: older versions wrote random "pod_cpu_utilization_ratio" values, which are
+# not evidence and may still be in a database.
 _NODE_METRICS = {
     "container_cpu_usage_seconds_total": "cpu",
     "container_memory_usage_bytes": "mem",
@@ -573,7 +573,9 @@ def _parse_clause(clause: str, names: Optional[re.Pattern[str]]) -> _Change:
     text = _NEGATION.sub(" ", text) if not _words(_FLAT).search(text) else text
     for word, factor in (("doubled", 2.0), ("tripled", 3.0), ("halved", 2.0)):
         if word in text:
-            change.factors.append(_Factor(factor, factor, False, approximate=True))
+            more = re.search(rf"(?:more than|over)\s+{word}", text)
+            comparison = "above" if more else ""
+            change.factors.append(_Factor(factor, factor, False, comparison, True))
     for direction, strong, pattern in _DIRECTIONS:
         if pattern.search(text):
             if change.direction is None:

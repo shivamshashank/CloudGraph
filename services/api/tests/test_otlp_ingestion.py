@@ -1,5 +1,6 @@
 """Contract tests for the OTLP/HTTP JSON endpoints used by the Helm Collector."""
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -9,6 +10,14 @@ from app.adapters import loki, prometheus, tempo
 from app.database.neo4j_client import neo4j_client
 
 client = TestClient(app)
+
+
+@pytest.fixture(name="linked", autouse=True)
+def _linked(monkeypatch):
+    """Service links are built after spans arrive. No database is needed here."""
+    calls = []
+    monkeypatch.setattr(otlp, "build_service_dependency_map", lambda: calls.append(1))
+    return calls
 
 
 def test_otlp_metric_points_reach_graph_adapter_and_semantic_index(monkeypatch):
@@ -177,6 +186,32 @@ def test_otlp_trace_spans_reach_graph_adapter_and_semantic_index(monkeypatch):
         "error",
     )
     assert index_calls[0][0] == "trace-1:span-1"
+
+
+def test_histograms_are_kept_and_unknown_kinds_are_reported(monkeypatch):
+    """They were dropped, and the sender was told that all went well."""
+    stored = []
+    monkeypatch.setattr(
+        otlp,
+        "ingest_prometheus_metric",
+        lambda *args: stored.append(args[2:5]) or [{"metric_id": "metric-1"}],
+    )
+    monkeypatch.setattr(semantic_store, "index_document", lambda *_args: None)
+    point = {"timeUnixNano": "1797156672000000000", "count": "4", "sum": 2.0}
+    metrics = [
+        {"name": "latency", "histogram": {"dataPoints": [point]}},
+        {"name": "empty", "summary": {"dataPoints": [{**point, "count": 0}]}},
+    ]
+    body = {"resourceMetrics": [{"scopeMetrics": [{"metrics": metrics}]}]}
+    assert client.post("/v1/metrics", json=body).json() == {}
+    assert stored == [
+        ("latency_count", 4, 1797156672),
+        ("latency_mean", 0.5, 1797156672),
+        ("empty_count", 0, 1797156672),
+    ]
+    metrics.append({"name": "new", "somethingNew": {"dataPoints": [{}, {}]}})
+    answer = client.post("/v1/metrics", json=body).json()
+    assert answer["partialSuccess"]["rejectedDataPoints"] == "2"
 
 
 def test_otlp_rejects_non_json_encoding():

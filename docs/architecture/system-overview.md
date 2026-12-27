@@ -335,7 +335,8 @@ using multi-hop graph traversal.
 
 Only highly relevant evidence is retrieved.
 
-This dramatically reduces token usage while improving reasoning quality.
+This reduces token usage. Whether it also improves the diagnosis is what the
+[experiment](../../experiment/README.md) tests.
 
 ---
 
@@ -382,7 +383,8 @@ Example output (illustrative figures, not measured performance):
 | Deployment | 95% |
 | Security | 89% |
 
-The Consensus Engine combines these results into a unified explanation.
+The main agent, one more LLM call, joins these results into one explanation. If the LLM fails,
+fixed rules are used and the answer says so.
 
 ---
 
@@ -418,7 +420,8 @@ Evidence
 ✓ Payment depends on PostgreSQL
 ```
 
-Every conclusion is traceable back to telemetry and graph relationships.
+Every claim is then checked against the records. Most cannot be confirmed or refuted, and a root
+cause is never confirmed automatically.
 
 ---
 
@@ -442,16 +445,8 @@ Future versions may optionally perform automated remediation after user approval
 
 Every investigation is stored.
 
-CloudGraph builds an organizational incident knowledge base.
-
-Future incidents retrieve previous investigations using GraphRAG.
-
-This enables:
-
-- Faster investigations
-- Better recommendations
-- Reduced Mean Time To Resolution (MTTR)
-- Continuous operational learning
+Earlier diagnoses written by the AI are kept for reading. They are not used as evidence for new
+ones, because the app would then confirm its own mistakes.
 
 ---
 
@@ -467,7 +462,7 @@ Instead, it sits **above** the observability stack and converts raw telemetry in
 
 Traditional observability tells you **what happened**.
 
-CloudGraph tells you:
+CloudGraph suggests:
 
 - Why it happened
 - What caused it
@@ -476,4 +471,4 @@ CloudGraph tells you:
 - How confident the analysis is
 - What should be done next
 
-This transforms observability into autonomous, AI-driven incident investigation.
+A person still has to judge the answer.

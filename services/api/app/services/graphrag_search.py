@@ -75,6 +75,7 @@ def _process_graph_search_record(
             """
             MATCH (n)-[r]-(m)
             WHERE elementId(n) = $node_id
+              AND coalesce(m.source, '') <> 'ai_diagnosis'
               AND ($scenario_id IS NULL OR m.scenario_id = $scenario_id)
             RETURN type(r) as rel,
                    coalesce(m.name, m.title, m.status, m.id) as related_name,
@@ -223,6 +224,7 @@ def graphrag_search(payload: GraphRAGSearchPayload, method: str | None = None):
             WHERE any(label in labels(n) WHERE label IN [
                 'Pod', 'Service', 'Deployment', 'Incident', 'Node', 'Commit'
             ])
+              AND coalesce(n.source, '') <> 'ai_diagnosis'
               AND ($scenario_id IS NULL OR n.scenario_id = $scenario_id)
               AND any(
                 word IN split(toLower($query), ' ') WHERE

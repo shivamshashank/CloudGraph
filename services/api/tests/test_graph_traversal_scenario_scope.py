@@ -66,7 +66,7 @@ def test_predicates_are_null_guarded_so_unscoped_traversal_is_unchanged(
 ):
     """``None`` must disable both predicates.
 
-    Experiment 2 discovers nodes from a live cluster; those carry no
+    The live app discovers nodes from a cluster; those carry no
     ``scenario_id``, so an unguarded equality would return nothing.
     """
     retriever.retrieve("incident-1", scenario_id=None)

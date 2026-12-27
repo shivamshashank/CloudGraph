@@ -282,7 +282,8 @@ class SemanticVectorStore:
         """Fetch all eligible nodes from Neo4j and index them in bulk."""
         query = """
         MATCH (n)
-        WHERE n:Log OR n:Metric OR n:Incident OR n:Deployment OR n:Commit
+        WHERE (n:Log OR n:Metric OR n:Incident OR n:Deployment OR n:Commit)
+          AND coalesce(n.source, "") <> "ai_diagnosis"
         RETURN labels(n)[0] AS type, properties(n) AS properties
         ORDER BY coalesce(n.timestamp, n.startTime, 0)
         """

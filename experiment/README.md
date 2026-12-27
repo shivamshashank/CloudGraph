@@ -109,7 +109,24 @@ experiment/run.sh rehearsal incidents/pilot-10.txt 1 --stand-in
 
 This is the free test with the stand-in LLM. Without `--stand-in` it uses the real one,
 and the number is the most it may spend, in dollars. The same command carries on after a
-stop. Each results folder holds the settings, every call, every run and the scores.
+stop.
+
+## What a results folder holds
+
+| File | Contents |
+|---|---|
+| `traces/README.md` | One row per incident: true cause and how many tries were right, per method |
+| `traces/<incident>.md` | The full trace: what each method was shown, the scores, the checked claims, and every LLM request and answer in order |
+| `scores.csv`, `summary.json` | Scores per incident and method, and the comparisons |
+| `settings.json` | Model, prompts, versions, incidents and the state of the code |
+| `calls.jsonl.xz`, `runs.jsonl.xz` | The raw logs, compressed without loss. `xz -dc calls.jsonl.xz` shows them |
+
+In a trace, text that several requests share is written once and linked. Nothing is cut: after
+writing a page, the script reads it back and stops if any request or answer differs from the log.
+
+`testing/verify/run_verification.sh` calculates all scores and traces again from the raw logs and
+compares them. `services/api/scripts/publish_results.py` puts the finished study on the results
+page of the UI. It refuses practice rounds and rehearsals.
 
 ## Steps
 

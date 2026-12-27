@@ -41,7 +41,10 @@ stages 1 and 2 each use one OpenTelemetry Demo incident from the practice rounds
 | 4. The result | Points 42 to 48 | About $3.24 |
 
 The safety fixes go into commit 2 because no code may change after the freeze. Points 50 to
-52 need your decision or come after the four commits.
+54 need your decision or come after the four commits.
+
+**Now, 27 December 2026:** commits 1 and 2 are done, and nothing in them called a paid LLM. Work
+stops here until you say that stage 1 may start.
 
 ---
 
@@ -57,7 +60,7 @@ The safety fixes go into commit 2 because no code may change after the freeze. P
   experiment 1. Build the same kind of test from OpenRCA records: true claims, and copies
   with one fact changed.
   *Done when:* it reports how many true and false claims are accepted, without an LLM.
-- [ ] **4. Carry over what is still open.** Copy the unfinished points of `checklist.md` and
+- [x] **4. Carry over what is still open.** Copy the unfinished points of `checklist.md` and
   `path.md` into Part H, so nothing is lost when those files go.
   *Done when:* every open point there is here, or is struck out with a reason.
 
@@ -87,48 +90,49 @@ The safety fixes go into commit 2 because no code may change after the freeze. P
   a plain name is clearer. Keep the dataset's name where it is about the dataset.
 - [x] **15. Update the tests.** Remove tests of removed code. Move tests that still matter,
   such as isolation between incidents, to OpenRCA incidents.
-- [ ] **16. Search for leftovers.** Look for `rcaeval`, `experiment-1`, `experiment-2`,
+- [x] **16. Search for leftovers.** Look for `rcaeval`, `experiment-1`, `experiment-2`,
   `experiment-3` and `experiment 4` in code, tests, docs and the UI.
-  *Done when:* the only hits are the short history note (point 21) and the practice logs.
+  *Done when:* the only hits are this list, notes on the history and the practice logs.
 - [x] **17. Run every check:** API tests, Go tests that are safe to run, linters, and the
   image build. Do not run `go test ./...` on the Mac: one test really uninstalls things.
   *Done when:* all pass, and the live app still starts and investigates.
 
 ## Part D. Update the text and the UI
 
-- [ ] **18. Rewrite `README.md`** around the one experiment: the question, the five methods,
+- [x] **18. Rewrite `README.md`** around the one experiment: the question, the five methods,
   the dataset, how to repeat it. Leave the result table empty until stage 3.
-- [ ] **19. Update `docs/`:** `PROJECT_EXPLAINED.md`, `VERIFICATION_FLOW.md`, `MECHANISMS.md`,
-  `FORMULAS.md`, `docs/README.md`, the UI guide and the architecture figure.
-- [ ] **20. Update `research/` and `testing/`:** research questions, contributions, gaps, the
-  labelling policy, the runbook and `run_verification.sh`.
-- [ ] **21. Write a short history note** (two or three sentences) in the README: earlier
+- [x] **19. Update `docs/`:** `PROJECT_EXPLAINED.md`, `MECHANISMS.md`, `FORMULAS.md`,
+  `docs/README.md`, the UI guide and the architecture figure. `VERIFICATION_FLOW.md` is now part
+  of `MECHANISMS.md`.
+- [x] **20. Update `research/` and `testing/`:** research questions, contributions, gaps, the
+  runbook and `run_verification.sh`. The labelling policy is gone: nothing is labelled by hand any more.
+- [x] **21. Write a short history note** (two or three sentences) in the README: earlier
   versions used RCAEval and found no benefit from the graph, the setup had errors, and
   where to find them (the tag and Zenodo). They are already public, so hiding them would
   look bad to a reviewer.
-- [ ] **22. Replace the benchmark page in the UI** with a page that shows the saved OpenRCA
+- [x] **22. Replace the benchmark page in the UI** with a page that shows the saved OpenRCA
   results. It must not start paid runs or show invented numbers.
-- [ ] **23. Remove `checklist.md` and `path.md`** once point 4 is done and the rest of their
+- [x] **23. Remove `checklist.md` and `path.md`** once point 4 is done and the rest of their
   content is in this file or in `docs/`.
 
 ## Part E. One full trace per incident
 
-- [ ] **24. One file per incident,** such as `traces/orca-1424f1a7.md`, with all five methods
+- [x] **24. One file per incident,** such as `traces/orca-1424f1a7.md`, with all five methods
   in it. So 3, 10 and 100 incidents give 3, 10 and 100 traces.
-- [ ] **25. Start each trace with a summary:** system, what users noticed, true cause, and one
+- [x] **25. Start each trace with a summary:** system, what users noticed, true cause, and one
   table with the answer, score, calls, tokens and cost of each method.
-- [ ] **26. Show how the evidence was chosen:** the service graph of the incident, and the
+- [x] **26. Show how the evidence was chosen:** the service graph of the incident, and the
   lines each method received.
-- [ ] **27. Show every LLM call in order,** by method and try: which agent, the full request,
+- [x] **27. Show every LLM call in order,** by method and try: which agent, the full request,
   the full response, settings, time, tokens, cost and status. That is 75 calls per incident.
-- [ ] **28. Write repeated text once.** The five agents get the same evidence, so it is shown
+- [x] **28. Write repeated text once.** The five agents get the same evidence, so it is shown
   once per method and each request points to it. Nothing may be cut.
   *Done when:* a test rebuilds every request from the trace and it equals the logged one.
-- [ ] **29. Show the scoring and the claim checks:** the true answer next to each given
+- [x] **29. Show the scoring and the claim checks:** the true answer next to each given
   answer, and every checked claim with its verdict and reason.
-- [ ] **30. Add an index page** with one row per incident: system, fault type, right or wrong
+- [x] **30. Add an index page** with one row per incident: system, fault type, right or wrong
   per method, and a link to its trace.
-- [ ] **31. Store the raw logs compressed.** For 100 incidents they would be about 80 MB, and
+- [x] **31. Store the raw logs compressed.** For 100 incidents they would be about 80 MB, and
   GitHub refuses files over 100 MB. Compressed, they are about 10 MB.
   *Done when (24 to 31):* the traces of a practice round are rebuilt in the new form and
   open well on GitHub, and no key or token is in them.
@@ -178,15 +182,80 @@ The safety fixes go into commit 2 because no code may change after the freeze. P
 - [ ] **48. State the limits:** one LLM, three systems, only 20 OpenTelemetry Demo incidents,
   and an answer key partly built from the same call data.
 
-## Part H. After the result
+## Part H. Safety, paper and publishing
 
-- [ ] **49. (Commit 2.) Fix the open safety problems of the live app,** carried over in point 4. The first
-  one: the settings address returns the saved LLM key without a login.
+Carried over from the old `checklist.md` and `path.md`. Everything else there is done, or was
+about experiments that are gone.
+
+### Safety of the live app (commit 2)
+
+- [x] **49. Fix the open safety problems:**
+  - The settings address returned the saved LLM key. It now only says that a key exists.
+  - Any website could call the API, also to reset the graph. Now only the UI can. A reset
+    keeps the settings.
+  - The app used its own earlier answers as evidence.
+  - Links between services were guessed from names, and pod updates needed a plugin.
+  - Response time histograms were dropped without a word.
+  - The UI showed 80% and 75% when no confidence existed, and did not escape text from logs.
+  - One Go test really uninstalled things. It now uses stand-ins.
+
+### Your decisions, and work after the four commits
+
 - [ ] **50. Correct the dissertation and preprint PDFs** in the repository, or take them out.
-  Only you can decide this.
-- [ ] **51. Write the paper,** then upload code, data and traces to Zenodo as a new version.
+  Only you can decide this. They still say "54 of 54 runs" and "zero fallbacks", and that the
+  18 scenarios were not picked from a larger pool. They also leave out that the vector search
+  never worked in those runs.
+- [ ] **51. Write the paper and publish it:**
+  - [ ] Problem and question.
+  - [ ] Related work: OpenRCA 2.0, RCAEval, and wrong reasoning by diagnosis agents. Check every
+    reference in `research/RESEARCH_GAPS.md` again.
+  - [ ] The system in one diagram, the method, and what was fixed in advance.
+  - [ ] Results: one main table and one worked example with its graph.
+  - [ ] Why it worked or not, and the limits.
+  - [ ] Say openly that earlier results had errors, and what changed.
+  - [ ] Describe AI help with code and writing, as the journal asks.
+  - [ ] Ask your former supervisor to read it, and whether they can endorse you for arXiv.
+  - [ ] Zenodo: code, logs and data as a **new version** of record 10.5281/zenodo.22142635, and
+    the paper as a preprint. This needs no endorsement.
+  - [ ] Submit to Empirical Software Engineering, on the subscription route without a fee.
 - [ ] **52. Merge to `main`** when you say so. Every push to `main` publishes a new release,
   so merge once, at the end.
+- [ ] **53. Remove the Claude co-author lines** from the GitHub history, once, after the merge.
+  Three commits have one: `6be53d8`, `5d89c81` and `539f307`.
+  - [ ] Make a full backup and pause the release workflow.
+  - [ ] In a separate copy, delete only those lines. Check that the code is identical.
+  - [ ] Force-push `main` after a last confirmation from you.
+  - [ ] Move open work onto the new `main`, never merge the old branches, and turn releases on again.
+  - Commit ids change from `6be53d8` on. The old ones stay reachable through old pull requests,
+    release tags and branches. Leave the university GitLab alone.
+- [ ] **54. Try what was never tested:** the Helm chart on a real cluster, Discover Cluster and
+  Reset Topology in the browser, and live Prometheus, Loki and Tempo.
+
+## The paper, whichever way it goes
+
+| Result | What the paper says |
+|---|---|
+| Hybrid finds the cause more often than raw | The graph selection helps, and by how much |
+| Hybrid is level with raw | Similar accuracy at about half the cost |
+| Hybrid is level with search | Selection helps, the graph does not |
+| One LLM is level with the team | More agents are not worth their cost here |
+
+"Level" needs care: with 100 incidents, a difference below about 7 points can stay hidden.
+
+| Reviewers will ask | Answer |
+|---|---|
+| Were the rules chosen after seeing the results? | No, they were frozen and tagged first |
+| Is the gain from the graph or from search? | The search method separates them |
+| Did the answer leak into a prompt? | A test checks every prompt |
+| Is it better than a trivial rule? | Two simple rules are reported beside it |
+| Does it hold for other LLMs? | Not shown |
+
+| When | Goal |
+|---|---|
+| January 2027 | The 100 incidents and the result |
+| February 2027 | Paper written |
+| March 2027 | Preprint on Zenodo, paper submitted |
+| December 2027 | PhD applications |
 
 ---
 

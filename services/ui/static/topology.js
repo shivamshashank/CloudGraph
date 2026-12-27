@@ -4,6 +4,7 @@
  * and mouse zoom/drag offsets.
  */
 document.addEventListener("DOMContentLoaded", () => {
+  const escapeHtml = window.CloudGraph.escapeHtml;
   const svg = document.getElementById("topology-svg");
   const nodesGroup = document.getElementById("nodes-group");
   const edgesGroup = document.getElementById("edges-group");
@@ -286,8 +287,8 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!ignoreProps.includes(key)) {
         propsHtml += `
                     <div class="prop-row">
-                        <span class="prop-key">${key}</span>
-                        <span class="prop-value">${value}</span>
+                        <span class="prop-key">${escapeHtml(key)}</span>
+                        <span class="prop-value">${escapeHtml(value)}</span>
                     </div>
                 `;
       }
@@ -296,7 +297,7 @@ document.addEventListener("DOMContentLoaded", () => {
     propsHtml += `
             <div class="prop-row">
                 <span class="prop-key">Graph Database ID</span>
-                <span class="prop-value" style="font-family: monospace; font-size: 11px;">${node.id}</span>
+                <span class="prop-value" style="font-family: monospace; font-size: 11px;">${escapeHtml(node.id)}</span>
             </div>
         `;
     propsHtml += "</div>";

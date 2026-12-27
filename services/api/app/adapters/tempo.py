@@ -24,6 +24,7 @@ def ingest_tempo_trace(*args, **kwargs):
 
     query = """
     MERGE (p:Pod {id: $pod_id})
+    SET p.name = coalesce(p.name, $pod_name)
     MERGE (s:Service {name: $service_name})
     SET s.namespace = $namespace
     MERGE (t:Trace {id: $trace_id})

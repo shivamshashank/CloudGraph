@@ -26,6 +26,7 @@ from app.research.llm_gateway import (
     Gateway,
     ModelSettings,
     deepseek,
+    pack,
     read_lines,
     stand_in,
 )
@@ -152,17 +153,24 @@ def score(args) -> int:  # pylint: disable=too-many-locals
     return 0
 
 
+def pack_logs(args) -> int:
+    """Compress the raw logs. Reading them and carrying on still work."""
+    for name in ("calls", "runs"):
+        pack(args.out / f"{name}.jsonl")
+    return 0
+
+
 def main() -> int:
     """Read the arguments and do it."""
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(required=True)
-    parts = {"run": run, "score": score}
+    parts = {"run": run, "score": score, "pack": pack_logs}
     for name, function in parts.items():
         command = commands.add_parser(name)
         command.set_defaults(function=function)
         command.add_argument("--data", type=Path, required=True)
         command.add_argument("--out", type=Path, required=True)
-        if name == "score":
+        if name != "run":
             continue
         command.add_argument("--incidents", type=Path, required=True)
         command.add_argument("--cap", type=float, required=True, help="dollars")

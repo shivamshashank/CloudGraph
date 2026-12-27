@@ -11,7 +11,13 @@ import requests
 
 from app.research import experiment_runner as runner
 from app.research import gpcs, llm_gateway, llm_settings, scoring
-from app.research.llm_gateway import Gateway, ModelSettings, read_lines
+from app.research.llm_gateway import (
+    Gateway,
+    ModelSettings,
+    add_line,
+    pack,
+    read_lines,
+)
 from app.research.self_consistency import SelfConsistencyUnavailableError
 
 SERVICES = Path(__file__).resolve().parents[2]
@@ -313,6 +319,21 @@ def test_failures_are_written_down_and_stay_missing(
     assert len(attempts) == 3 and not experiment.done
     problems = read_lines(tmp_path / "failures.jsonl")
     assert [p["problem"] for p in problems] == ["bad answer"] * 3
+
+
+def test_packed_logs_can_be_read_and_added_to(tmp_path):
+    """So a packed run can still be scored, and carried on."""
+    path = tmp_path / "calls.jsonl"
+    pack(path)  # nothing to do
+    records = [{"n": n, "text": "same\u2028 text"} for n in range(50)]
+    for record in records:
+        add_line(path, record)
+    pack(path)
+    assert [file.name for file in tmp_path.iterdir()] == ["calls.jsonl.xz"]
+    assert read_lines(path) == records and not path.exists()
+    add_line(path, {"n": 50})
+    assert [file.name for file in tmp_path.iterdir()] == ["calls.jsonl"]
+    assert read_lines(path) == [*records, {"n": 50}]
 
 
 def test_evidence_is_removed_even_if_the_isolation_check_fails(

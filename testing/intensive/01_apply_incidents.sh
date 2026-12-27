@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Applies one or more demo incident manifests to a live cluster so there's
-# something real and broken for CloudGraph's "Run AI Diagnosis" / the
-# benchmark pipeline to actually investigate. The incidents themselves are
+# something real and broken for CloudGraph's "Run AI Diagnosis" to investigate. The incidents themselves are
 # defined in services/api/app/demo/incident_scenario.py (DEMO_INCIDENTS) —
 # this script is just the thin kubectl-apply wrapper around them.
 #

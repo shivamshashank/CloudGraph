@@ -3,6 +3,7 @@
  * Triggers backend investigations and parses the consensus recommendations.
  */
 document.addEventListener("DOMContentLoaded", () => {
+  const escapeHtml = window.CloudGraph.escapeHtml;
   const rcaOutput = document.getElementById("rca-output");
   const isDiagnosisPage = !!rcaOutput;
 
@@ -46,9 +47,6 @@ document.addEventListener("DOMContentLoaded", () => {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             namespace: "cloudgraph-system",
-            llm_provider: settings.provider || null,
-            llm_api_key: settings.api_key || null,
-            llm_model: settings.model || null,
           }),
         },
       );
@@ -73,7 +71,7 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     } catch (err) {
       if (rcaOutput) {
-        rcaOutput.innerHTML = `<div class="empty-state"><p class="log-level-error">Investigation failed: ${err.message}</p></div>`;
+        rcaOutput.innerHTML = `<div class="empty-state"><p class="log-level-error">Investigation failed: ${escapeHtml(err.message)}</p></div>`;
       }
     }
   }
@@ -122,7 +120,7 @@ document.addEventListener("DOMContentLoaded", () => {
           ? `<div class="rca-block">
                      <div class="rca-block-title">Anomalous Telemetry Signals</div>
                      <div class="rca-logs">
-                       ${res.error_logs.map((log) => `<div class="rca-log-item">${log}</div>`).join("")}
+                       ${res.error_logs.map((log) => `<div class="rca-log-item">${escapeHtml(log)}</div>`).join("")}
                      </div>
                    </div>`
           : "";
@@ -136,9 +134,9 @@ document.addEventListener("DOMContentLoaded", () => {
                   : "";
                 return `
                     <div class="evidence-item">
-                        <div class="evidence-item-title">${item.label}${confPercent}</div>
-                        <div class="evidence-item-detail">${item.detail}</div>
-                        ${item.messages ? `<div class="evidence-item-messages">${item.messages.map((msg) => `<span class="evidence-msg">${msg}</span>`).join("")}</div>` : ""}
+                        <div class="evidence-item-title">${escapeHtml(item.label)}${confPercent}</div>
+                        <div class="evidence-item-detail">${escapeHtml(item.detail)}</div>
+                        ${item.messages ? `<div class="evidence-item-messages">${item.messages.map((msg) => `<span class="evidence-msg">${escapeHtml(msg)}</span>`).join("")}</div>` : ""}
                     </div>
                 `;
               })
@@ -193,17 +191,17 @@ document.addEventListener("DOMContentLoaded", () => {
                 .join("")
             : "<div class='empty-state'><p>No claim provenance available.</p></div>";
 
-      const rcConf = res.root_cause_confidence
-        ? Math.round(res.root_cause_confidence * 100)
-        : 80;
-      const recConf = res.recommendation_confidence
-        ? Math.round(res.recommendation_confidence * 100)
-        : 75;
+      // 0 means that it could not be worked out. No number is made up for it.
+      const percent = (value) => Math.round((Number(value) || 0) * 100);
+      const shown = (value) =>
+        percent(value) ? `${percent(value)}%` : "not known";
+      const rcConf = percent(res.root_cause_confidence);
+      const recConf = percent(res.recommendation_confidence);
 
       detailContainer.innerHTML = `
         <div class="rca-header">
-            <span class="rca-badge ${severityClass}">${res.severity}</span>
-            <h3 class="rca-title">${res.title}</h3>
+            <span class="rca-badge ${severityClass}">${escapeHtml(res.severity)}</span>
+            <h3 class="rca-title">${escapeHtml(res.title)}</h3>
         </div>
 
         <div class="rca-confidence-container">
@@ -212,20 +210,20 @@ document.addEventListener("DOMContentLoaded", () => {
                 <div class="rca-conf-bar-bg">
                     <div class="rca-conf-bar-fill" style="width: ${rcConf}%; background: linear-gradient(90deg, #3b82f6, #60a5fa);"></div>
                 </div>
-                <span class="rca-conf-val">${rcConf}%</span>
+                <span class="rca-conf-val">${shown(res.root_cause_confidence)}</span>
             </div>
             <div class="rca-confidence-badge">
                 <span class="rca-conf-label">Remediation Confidence:</span>
                 <div class="rca-conf-bar-bg">
                     <div class="rca-conf-bar-fill" style="width: ${recConf}%; background: linear-gradient(90deg, #10b981, #34d399);"></div>
                 </div>
-                <span class="rca-conf-val">${recConf}%</span>
+                <span class="rca-conf-val">${shown(res.recommendation_confidence)}</span>
             </div>
         </div>
 
         <div class="rca-block">
             <div class="rca-block-title">Identified Root Cause</div>
-            <div class="rca-block-body">${res.cause}</div>
+            <div class="rca-block-body">${escapeHtml(res.cause)}</div>
         </div>
 
         ${logsHtml}
@@ -246,7 +244,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         <div class="rca-block rca-remediation" style="margin-top: 12px;">
             <div class="rca-block-title" style="color: #a5b4fc;">Remediation Recommendation</div>
-            <div class="rca-block-body">${res.remediation}</div>
+            <div class="rca-block-body">${escapeHtml(res.remediation)}</div>
         </div>
       `;
     }
@@ -266,10 +264,10 @@ document.addEventListener("DOMContentLoaded", () => {
       item.className = "incident-list-item";
       item.innerHTML = `
         <div class="incident-item-header">
-          <span class="incident-item-name">${podName}</span>
-          <span class="rca-badge ${severityClass}" style="font-size: 8px; padding: 2px 4px;">${res.severity}</span>
+          <span class="incident-item-name">${escapeHtml(podName)}</span>
+          <span class="rca-badge ${severityClass}" style="font-size: 8px; padding: 2px 4px;">${escapeHtml(res.severity)}</span>
         </div>
-        <div class="incident-item-title">${res.title}</div>
+        <div class="incident-item-title">${escapeHtml(res.title)}</div>
       `;
 
       item.addEventListener("click", () => selectIncident(index));
@@ -446,15 +444,6 @@ document.addEventListener("DOMContentLoaded", () => {
                 ${blocks.join("")}
             </div>
         `;
-  }
-
-  function escapeHtml(value) {
-    return String(value ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
   }
 
   // Trigger investigation on load if redirected with ?run=true

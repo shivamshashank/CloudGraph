@@ -60,6 +60,9 @@ changed between these rounds, so they are not one clean test.
 Hybrid was right in all tries for Hotel Reservation (6 incidents) and OpenTelemetry Demo
 (2). Its misses are all in TrainTicket (10 incidents, 70%), the largest system.
 
+Each round has one full trace per incident, with every LLM request and answer. The pages were
+written again on 27 December 2026 in a new layout, from the same logs. The logs are compressed.
+
 ## What was found and fixed
 
 | After round | Problem | Fix |
@@ -70,18 +73,19 @@ Hybrid was right in all tries for Hotel Reservation (6 incidents) and OpenTeleme
 | 7 | "90% within 1.52 s" was read as a 90% failure rate. 11 of 13 "contradicted" verdicts were wrong | Read as a response time. All saved claims were checked again: 2 contradictions are left, and the record backs both |
 | 9 | Services that users had only stopped calling filled hybrid's 40 lines and pushed out the cause | No extra lines for calls that only went quiet. In a free check on 50 practice incidents, the cause's own log line is now shown in 20 of 21 cases, and in 7 with search only |
 
-After the rounds, two gaps in the claim checker were closed. No LLM was called:
+After the rounds, three gaps in the claim checker were closed. No LLM was called:
 
 - Claims that a service had no CPU or memory readings any more were never checked. They
   now are, in both directions. Every one of 282 true claims built from the records is
   supported, and none of 846 copies with the wrong service, time or period.
 - Names shorter than three letters were ignored, so claims about the service `ad` in the
   OpenTelemetry Demo stayed unchecked. It is in 20 of the 60 study incidents.
+- A claim that something "more than doubled" is now read as a lower limit. A rise of 2.35 times
+  used to contradict it.
 
-In the saved runs, this changed 24 of 1,972 claims, all from unchecked to supported.
+In the saved runs, the first two changed 24 of 1,972 claims, all from unchecked to supported.
 
-The verdicts inside the saved runs are those of the code at the time. The published
-scores of the claim checker did not change with these fixes.
+The verdicts inside the saved runs are those of the code at the time.
 
 ## Still weak
 

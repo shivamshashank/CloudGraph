@@ -8,6 +8,7 @@ with its tokens and cost, and refuses a call that could go over the spending cap
 import dataclasses
 import hashlib
 import json
+import lzma
 import re
 import threading
 import time
@@ -133,19 +134,52 @@ def stand_in(payload: dict[str, Any]) -> Reply:
     }
 
 
-def read_lines(path: Path) -> list[dict[str, Any]]:
-    """The records of a .jsonl file. A last line cut off by a crash is dropped."""
+def _packed(path: Path) -> Path:
+    return path.with_name(path.name + ".xz")
+
+
+def pack(path: Path) -> None:
+    """Compress a finished .jsonl file. Every prompt repeats, so it shrinks a lot."""
     if not path.exists():
-        return []
+        return
+    whole = path.read_bytes()
+    part = path.with_name(path.name + ".part")
+    part.write_bytes(lzma.compress(whole, preset=9))
+    if lzma.decompress(part.read_bytes()) != whole:
+        raise OSError(f"{path} could not be compressed")
+    part.replace(_packed(path))
+    path.unlink()
+
+
+def _unpack(path: Path) -> None:
+    """Undo pack, so that a run can go on. The plain file always counts first."""
+    if not path.exists() and _packed(path).exists():
+        part = path.with_name(path.name + ".part")
+        part.write_bytes(lzma.decompress(_packed(path).read_bytes()))
+        part.replace(path)
+        _packed(path).unlink()
+
+
+def read_lines(path: Path) -> list[dict[str, Any]]:
+    """The records of a .jsonl file, packed or not.
+
+    A last line cut off by a crash is dropped.
+    """
+    if not path.exists():
+        if not _packed(path).exists():
+            return []
+        text = lzma.decompress(_packed(path).read_bytes()).decode("utf-8")
+        return [json.loads(line) for line in text.split("\n") if line]
     text = path.read_text(encoding="utf-8")
     whole = text[: text.rfind("\n") + 1]
     if whole != text:
         path.write_text(whole, encoding="utf-8")
-    return [json.loads(line) for line in whole.splitlines()]
+    return [json.loads(line) for line in whole.split("\n") if line]
 
 
 def add_line(path: Path, record: dict[str, Any]) -> None:
     """Append one record."""
+    _unpack(path)
     with path.open("a", encoding="utf-8") as file:
         file.write(json.dumps(record, ensure_ascii=False) + "\n")
 

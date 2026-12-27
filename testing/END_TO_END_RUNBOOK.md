@@ -1,9 +1,8 @@
-# End-to-End Runbook: Linux server → full research report
+# Runbook: from a Linux server to a diagnosis
 
-Every command below, in order, with the exact path it's run from. This
-assumes the flow agreed on: a Linux server → `cloudgraph deploy` →
-UI → connect an LLM provider via Settings → demo incidents → verify RCA →
-full report run → significance tests + figures.
+Every command in order: deploy, connect an LLM, break something and let CloudGraph diagnose it.
+This tests the live app. The experiment runs without a cluster, see
+[experiment/README.md](../experiment/README.md).
 
 **Prerequisites:** SSH access to a Linux server (Ubuntu/Debian assumed —
 substitute your distro's package manager if not) with `sudo`, reachable
@@ -30,7 +29,7 @@ this project):
 
 ## 0. On your local machine — nothing to run yet, just know the path
 
-Repo root on this machine, e.g.: `/Users/shivam_shashank/CloudGraph`
+Repo root on this machine, e.g.: `~/CloudGraph`
 (substitute your actual path throughout).
 
 ---
@@ -162,7 +161,7 @@ kubectl port-forward -n cloudgraph-system svc/cloudgraph-api 8080:8080 &
 ```
 
 Navigate to **LLM Settings** in the UI (Step 6's port-forward) and enter a
-provider (OpenAI, Gemini, or Meta Llama API), a valid paid/upgraded-tier
+provider (OpenAI, Gemini, Meta or DeepSeek), a valid paid/upgraded-tier
 API key, and optionally a model name. Or set it directly over the API
 port-forward above:
 
@@ -176,7 +175,7 @@ Verify:
 
 ```bash
 curl -s http://localhost:8080/api/v1/settings
-# expect: {"status":"success","settings":{"provider":"openai","api_key":"sk-...","model":"gpt-4o-mini"}}
+# expect: the provider, the model and "has_key": true. The key itself is never returned.
 ```
 
 ---
@@ -205,8 +204,7 @@ exactly what to click next.
 In the browser (Step 6's UI): navigate to **AI Diagnosis** and click **Run
 AI Diagnosis** on one of the pods `02_verify_incidents.sh` confirmed.
 Confirm you get real, specific findings (not generic rule-based-fallback
-text) — this is the live-path equivalent of what the research report
-(Steps 10–11) measures automatically.
+text).
 
 Teardown the incidents when done poking at them:
 
@@ -216,52 +214,7 @@ testing/intensive/03_teardown_incidents.sh
 
 ---
 
-## 10. Generate the research report (batched)
-
-Use the CLI. It works from any machine that can reach the API and saves each run
-to `~/.cloudgraph/reports/report-<timestamp>/`. The report job's state is in
-memory only, so run it in batches: a crash then costs one batch, not the run.
-
-Pilot first. `Claims scored:` should be **more than 0**. If everything is
-excluded, stop and diagnose before running the full benchmark.
-
-```bash
-./cloudgraph report --limit 1 http://localhost:8080
-```
-
-Then the full 18 scenarios:
-
-```bash
-./cloudgraph report --limit 5 --offset 0 http://localhost:8080
-./cloudgraph report --limit 5 --offset 5 http://localhost:8080
-# ... then --offset 10 and 15
-```
-
-There is no merge script in this repository: combine the saved batches yourself.
-
----
-
-## 11. Verify the results are reproducible + regenerate figures
-
-```bash
-cd ~/CloudGraph
-testing/verify/run_verification.sh
-```
-
-Runs the research module test suite, then rebuilds `claims.csv` from the 54
-raw run logs and regenerates the three figures from it, diffing both against
-the committed copies. It confirms every number and figure actually regenerates
-from the raw evidence — not merely that the report ran once. Exit code 1 means
-a published artefact has drifted from the logs it derives from. See
-`experiment-1-benchmark/README.md` for what the results actually say.
-
-**Not available:** the matched-compute control. Its scoring code exists
-(`generate_and_score_single_llm` in `app/research/self_consistency.py`), but
-there is no script in this repository that runs it.
-
----
-
-## 12. Cleanup (when done)
+## 10. Cleanup (when done)
 
 ```bash
 # Tear down demo incidents if still applied
