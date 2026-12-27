@@ -4,6 +4,11 @@ Written 23 December 2026. This file is the plan from here to submission. Details
 what was broken and fixed are in [checklist.md](checklist.md). The design of the new
 experiment is in [experiment 4](experiment-4-agents-openrca/README.md).
 
+**Where we are, 27 December 2026:** steps 0 to 4 are done, and so are the practice rounds of
+step 5: 27 incidents on DeepSeek Flash for $0.95. Hybrid was close to raw (83% against 91%)
+at about half the cost, and the graph showed no clear benefit over plain search. See
+[ITERATIONS.md](experiment-4-agents-openrca/ITERATIONS.md). Next: fix the size, freeze, run once.
+
 ---
 
 ## 1. Is this the right path?
@@ -69,53 +74,114 @@ graph help them find the real cause, and can their claims be checked automatical
 
 ### Step 0. Save the work
 
-- [ ] Review the changes on `fix/experiment-validity` and commit them.
-- [ ] Remove `.DS_Store` and cache folders from anything that gets published.
+- [x] Commit the changes on `fix/experiment-validity`. Merged into `main` on 23 December 2026.
+- [x] Keep `.DS_Store` and cache folders out of git. None are tracked.
 
 ### Step 1. Load the new incidents
 
-- [ ] Write a loader that turns one OpenRCA 2.0 incident into the project's scenario format.
-- [ ] Store every service, and the real calls between services, in Neo4j.
-- [ ] Store real log lines with their real times, including lines from after the fault.
-- [ ] Store the main metrics before and during the fault, for all services.
-- [ ] Choose the visible symptom with a fixed rule that never looks at the answer.
-- [ ] Test that the known cause, fault type and path never reach a prompt.
+- [x] Write a loader that turns one OpenRCA 2.0 incident into the project's scenario format (`services/api/scripts/build_openrca_scenarios.py`).
+- [x] Store every service, and the real calls between services, in Neo4j (`services/api/app/demo/system_seeding.py`).
+- [x] Store real log lines with their real times, including lines from after the fault.
+- [x] Store the main metrics before and during the fault, for all services.
+- [x] Choose the visible symptom with a fixed rule that never looks at the answer.
+- [x] Test that the known cause, fault type and path never reach a scenario or the request sent to the agents.
+
+**Result.** 439 of 455 incidents can be used. In the others users would notice nothing
+(14) or there are no metrics (2). The cause is on a different service from the symptom
+in 171 TrainTicket (without the tuning ones), 135 Hotel Reservation and 25 OpenTelemetry
+Demo incidents, so 20 per system plus a trial is possible. (It was 26 before step 5 found
+one whose faulty service left no evidence.) About 10 of those 25 lack logs from one window.
+
+On the 98 usable tuning incidents, the true cause always has evidence, all 641 true
+failure links are in the graph, and the symptom is on a page that really was affected
+in 90. An incident has about 2,000 to 12,000 tokens of evidence.
 
 ### Step 2. Fix the agents
 
-- [ ] Give them the symptom, not the faulty service.
-- [ ] Remove hints such as "noisy neighbour" from the prompts.
-- [ ] Make the main agent return a named service, a fault type and a path.
-- [ ] Make the topology agent use the real service links.
-- [ ] Keep failures visible: a failed agent or missing data must never look like a normal answer.
+- [x] Give them the symptom, not the faulty service (`services/api/app/research/diagnosis.py`).
+- [x] Remove hints such as "noisy neighbour" from the prompts.
+- [x] Make the main agent return a named service, a fault type and a path.
+- [x] Make the topology agent use the real service links. It gets only the links in its own evidence, because the full map would hand the graph to every condition.
+- [x] Repeat the leak test on the finished prompts.
+- [x] Keep failures visible: a failed agent or missing data must never look like a normal answer.
+
+**Result.** The leak test covered all 588 prompts of the 98 tuning incidents. None
+contains a fault name, case name or answer. It did find a hint in the symptom from step
+1: in 44 incidents a page address, such as `/api/v1/routeservice/routes`, named a faulty
+service. The symptom now says "Page 1" instead.
+
+The agents and the single LLM get the same task, and evidence reads the same whichever
+method found it. The specialists now use the temperature of the run. With no evidence
+the specialists make no LLM call, so that condition is one call by the main agent. All
+of this was tested with a stand-in LLM. No real model has been called.
 
 ### Step 3. Free check of the evidence, before paying
 
-- [ ] On the 100 tuning incidents, check how often each method's evidence includes the true cause.
-- [ ] Compare hybrid with search only, at the same evidence size.
-- [ ] **Stop point:** if hybrid does not find the true cause more often, improve the retrieval first. The agents cannot use evidence they never receive.
+- [x] Make the graph change what is retrieved. It now changes the evidence in 89 of 98 tuning incidents (`services/api/app/retrieval/incident_evidence.py`).
+- [x] Remove duplicates from the raw evidence.
+- [x] Check what the search is asked. The symptom text alone is a poor question: from 20 lines on it finds the cause no more often than picking lines at random. Search now also ranks lines by how much they changed.
+- [x] On the tuning incidents, check how often each method's evidence includes the true cause.
+- [x] Compare hybrid with search only, at the same evidence size.
+- [x] **Stop point:** if hybrid does not find the true cause more often, improve the retrieval first. The agents cannot use evidence they never receive.
+
+**Result.** 98 tuning incidents, 20 lines each (about 600 tokens, against 9,700 for raw):
+
+| Evidence | Includes the cause | Shows the cause joined to the symptom | True links shown |
+|---|---|---|---|
+| Search by meaning only (the old way) | 66 | 50 | 45% |
+| Largest changes only | 95 | 45 | 54% |
+| **Search only** (meaning and change) | 85 | 79 | 80% |
+| **Hybrid** (the same, plus graph paths) | 84 | 81 | 82% |
+| Raw (all lines) | 98 | 95 | 98% |
+
+**The graph does not find the cause more often.** Ranking by change is what improved the
+evidence, and it needs no graph. The graph only joins the picked services to the symptom:
+2 more incidents, with a 95% interval of -2 to +6 points, so it may be nothing. Other ways
+of using the graph, such as random walks and growing outwards from the symptom, did no
+better on finding the cause. So:
+
+- Hybrid and search only now rank in the same way, so a difference comes from the graph alone. Expect that difference to be small or zero.
+- Hybrid against raw is still an open question: does a short, joined-up selection help the agents more than everything at once?
+- Naming the service that changed most is right in about 60 of 98 incidents. The agents must beat that to be worth their cost.
+- All tuning incidents are from TrainTicket. The other two systems were not checked, because their answers are kept for the main study.
 
 ### Step 4. Scoring and safety
 
-- [ ] Write the scoring script for right service, fault type, path and claims.
-- [ ] Add simple baselines: always name the service with the largest change, and name the symptom service.
-- [ ] Add DeepSeek V4 Pro (`DeepSeek-V4-Pro-0813`), with a longer timeout.
-- [ ] Add a spending cap, saved progress and resume.
-- [ ] Record the model version, settings, tokens and cost of every call.
-- [ ] Run the whole flow with the stand-in LLM. All tests must pass.
+- [x] Write the scoring script for right service, fault type, path and claims (`services/api/app/research/openrca_scoring.py`).
+- [x] Add simple baselines: always name the service that got worse most, and name the symptom service.
+- [x] Add DeepSeek V4 Pro (`deepseek-v4-pro`, now version 0813), with a longer timeout.
+- [x] Add a spending cap, saved progress and resume.
+- [x] Record the model version, settings, tokens and cost of every call.
+- [x] Run the whole flow with the stand-in LLM. All tests pass.
+
+**Result.** One command runs and scores the experiment with its own databases:
+`experiment-4-agents-openrca/run.sh`. Every model call goes through a local gateway
+(`llm_gateway.py`). It alone holds the key, writes down each call, and refuses a call
+that could pass the cap. It was tested by hitting the cap in the middle of a run and
+carrying on: the results were the same as without a stop. The code, prompts, incidents
+and settings are locked for each results folder.
+
+- **Two problems found before they cost money.** DeepSeek ignores the temperature when it thinks, and it thinks by default. It also cannot return the bare list that the claim extractor asked for, so every run would have failed after the diagnoses were paid for. Both are fixed.
+- **The baseline to beat:** naming the service whose response time or errors rose most is right in 60 of 98 tuning incidents.
+- **Three diagnoses per incident:** the score of an incident is the share that is right, so it counts once.
+- **Raw is the expensive condition.** It uses about two thirds of all input tokens.
 
 ### Step 5. Trial with the real LLM, then freeze
 
-- [ ] Buy about $10 of credit. Put the key in the private `.env` file, never in chat or git.
-- [ ] Run 3 incidents, one per system.
-- [ ] Read every answer by hand and fix what is broken.
-- [ ] Work out the real cost per run.
-- [ ] Decide the final number of incidents. This cannot change after the main study starts.
+- [x] Buy about $5 of credit. Put the key in the private `.env` file, never in chat or git.
+- [x] Pick the 3 trial and 60 study incidents with a fixed script (`services/api/scripts/pick_openrca_incidents.py`). The lists are in `experiment-4-agents-openrca/incidents/`.
+- [x] Dry run all 63 with the stand-in LLM, because the code cannot change once the study has started. All 315 runs finished without a failure.
+- [x] Practice on 27 incidents outside the study with DeepSeek Flash, thinking off. Thinking was not tried: it costs several times more and ignores the temperature.
+- [x] Read the wrong answers and fix what is broken.
+- [x] Work out the real cost: about $2.00 for 60 incidents in all five conditions.
+- [x] Decide the final number of incidents: 100, all five conditions on every one (decided 27 December 2026, before any of them was run). About $3.24. This cannot change after the main study starts.
+- [ ] Add 40 incidents to the 60 by the same fixed rule, 20 from Hotel Reservation and 20 from TrainTicket. OpenTelemetry Demo has no more.
+- [ ] Technical pilot on 10 incidents outside the study (`incidents/pilot-10.txt`, about $0.37).
 - [ ] **Freeze** the code, prompts, incident list and scoring in one commit with a tag.
 
 ### Step 6. Main study
 
-- [ ] Run 60 new incidents, once, outside DeepSeek's peak hours.
+- [ ] Run the 100 incidents, once, outside DeepSeek's peak hours.
 - [ ] Do not change anything while it runs. Rerun only technical failures, and report how many.
 - [ ] Keep every log.
 
@@ -123,8 +189,8 @@ graph help them find the real cause, and can their claims be checked automatical
 |---|---|
 | None | Only the symptom |
 | Raw | All the raw evidence |
-| Search only | Evidence found by meaning, without the graph |
-| Hybrid | Evidence found through the graph and search |
+| Search only | 40 lines picked by meaning and size of change, without the graph |
+| Hybrid | 40 lines picked in the same way, joined to the symptom through the graph |
 | One LLM | The hybrid evidence, but one LLM instead of six agents |
 
 ### Step 7. Analysis
@@ -257,13 +323,16 @@ is low, 120 is the stronger choice. Decide in step 5, before the main study.
 
 ## 7. Cost
 
-Estimated from token use in experiment 1. New incidents may need more.
+Measured in a full dry run of the 63 chosen incidents with the stand-in LLM: 4,725 calls
+and 10.5 million input tokens. The length of real answers is still a guess (500 to 1,000
+tokens per call), so the trial has to confirm it. Thinking is off. With thinking on, it
+costs several times more.
 
 | | Off-peak | Peak |
 |---|---|---|
-| Trial, 3 incidents | about $2 | about $3 |
-| Main study, 60 incidents | about $30 | about $60 |
-| Main study, 120 incidents | about $60 | about $120 |
+| Trial, 3 incidents | under $1 | under $2 |
+| Main study, 60 incidents | about $11 to $16 | about $22 to $31 |
+| Main study, 120 incidents | about twice that | about twice that |
 | Journal, Zenodo | $0 | $0 |
 
 At the old speed, 60 incidents take roughly 24 hours of running, spread over several

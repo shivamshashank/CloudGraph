@@ -155,9 +155,18 @@ class SemanticVectorStore:
         return document
 
     def index_document(
-        self, doc_id: str, text: str, metadata: dict[str, Any] | None = None
+        self,
+        doc_id: str,
+        text: str,
+        metadata: dict[str, Any] | None = None,
+        *,
+        save: bool = True,
     ) -> dict[str, Any]:
-        """Index a document into the local fallback store and Qdrant if possible."""
+        """Index a document into the local fallback store and Qdrant if possible.
+
+        Saving rewrites the whole local file. Pass save=False when adding many
+        documents, and call persist() once at the end.
+        """
         metadata = dict(metadata or {})
         evidence_type = str(
             metadata.get("type") or metadata.get("label") or "evidence"
@@ -177,7 +186,8 @@ class SemanticVectorStore:
             )
             if doc:
                 indexed.append(doc)
-        self._save()
+        if save:
+            self._save()
         return indexed[0] if indexed else {}
 
     @staticmethod

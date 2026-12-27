@@ -65,14 +65,46 @@ _CHAT_COMPLETIONS_CONFIG = {
         "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         "gemini-1.5-flash",
     ),
+    "deepseek": ("https://api.deepseek.com/chat/completions", "deepseek-v4-pro"),
 }
+
+
+def _chat_url(provider: str) -> str:
+    """Where chat completions go. An experiment points DeepSeek at its gateway,
+    which logs every call and enforces the spending cap."""
+    if provider == "deepseek":
+        base = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+        return f"{base.rstrip('/')}/chat/completions"
+    return _CHAT_COMPLETIONS_CONFIG[provider][0]
+
+
+def _extra_settings(provider: str) -> dict:
+    """DeepSeek thinks by default, and then ignores the temperature."""
+    return {"thinking": {"type": "disabled"}} if provider == "deepseek" else {}
+
+
+def _llm_timeout(provider: str) -> float:
+    """Seconds to wait for one answer."""
+    default = 180 if provider == "deepseek" else 60
+    return float(os.getenv("LLM_TIMEOUT_SECONDS") or default)
+
+
+def _key_from_environment(provider: str) -> str | None:
+    """DeepSeek only ever gets its own key, never one of another provider."""
+    if provider == "deepseek":
+        return os.getenv("DEEPSEEK_API_KEY")
+    return (
+        os.getenv("OPENAI_API_KEY")
+        or os.getenv("GEMINI_API_KEY")
+        or os.getenv("META_API_KEY")
+    )
 
 
 def _call_chat_completions_provider(
     provider: str, default_model: str, req: dict[str, Any]
 ) -> dict[str, Any] | list[dict[str, Any]] | None:
     """OpenAI and Gemini share this /chat/completions shape."""
-    url, _ = _CHAT_COMPLETIONS_CONFIG[provider]
+    url = _chat_url(provider)
     model = req["model"] or os.getenv("LLM_MODEL", default_model)
     payload = {
         "model": model,
@@ -82,6 +114,7 @@ def _call_chat_completions_provider(
         ],
         "temperature": req["temperature"],
         "response_format": {"type": "json_object"},
+        **_extra_settings(provider),
     }
     _log_llm_request(provider, url, payload)
     res = requests.post(
@@ -156,12 +189,7 @@ def call_llm(
         .lower()
         .strip()
     )
-    api_key = (
-        llm_settings.get("api_key")
-        or os.getenv("OPENAI_API_KEY")
-        or os.getenv("GEMINI_API_KEY")
-        or os.getenv("META_API_KEY")
-    )
+    api_key = llm_settings.get("api_key") or _key_from_environment(provider)
     if not api_key:
         return None
 
@@ -174,7 +202,7 @@ def call_llm(
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         },
-        "timeout": 60,
+        "timeout": _llm_timeout(provider),
     }
 
     try:
@@ -188,6 +216,7 @@ def call_llm(
         AttributeError,
         KeyError,
         IndexError,
+        TypeError,
         ValueError,
     ):
         # Never raises: any provider or parse failure degrades to the caller's
@@ -340,18 +369,23 @@ class GraphProvenanceClaimScorer:
     def _extract_claims_with_llm(self, raw_text: str) -> list[dict[str, str]]:
         prompt = (
             "Extract the atomic factual claims from the following RCA summary. "
-            "Return a JSON array of objects with keys: claim_id, text, claim_type. "
+            "Return a JSON object with the key claims: a list of objects with "
+            "keys claim_id, text, claim_type. "
             "claim_type must be one of "
             "temporal, causal, entity_relationship, state, general.\n\n"
             f"RCA text:\n{raw_text}\n\n"
             "Example output:\n"
-            '[{"claim_id": "claim-1", "text": "...", "claim_type": "state"}]'
+            '{"claims": [{"claim_id": "claim-1", "text": "...", '
+            '"claim_type": "state"}]}'
         )
         system_prompt = (
             "You are an expert claim extractor for AIOps incident reports. "
-            "Output only a JSON array."
+            "Output only JSON."
         )
         llm_res = call_llm(prompt, system_prompt, llm_settings=self.llm_settings)
+        # Providers in JSON mode return an object, never a bare list.
+        if isinstance(llm_res, dict):
+            llm_res = llm_res.get("claims")
         if isinstance(llm_res, list):
             claims = []
             for item in llm_res:

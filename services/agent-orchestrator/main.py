@@ -21,10 +21,39 @@ _CHAT_COMPLETIONS_CONFIG = {
         "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         "gemini-1.5-flash",
     ),
+    "deepseek": ("https://api.deepseek.com/chat/completions", "deepseek-v4-pro"),
 }
 
-# Generous, but a hosted API taking over a minute is itself a failure.
-_LLM_REQUEST_TIMEOUT = 60
+
+def _chat_url(provider: str) -> str:
+    """Where chat completions go. An experiment points DeepSeek at its gateway,
+    which logs every call and enforces the spending cap."""
+    if provider == "deepseek":
+        base = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+        return f"{base.rstrip('/')}/chat/completions"
+    return _CHAT_COMPLETIONS_CONFIG[provider][0]
+
+
+def _extra_settings(provider: str) -> dict:
+    """DeepSeek thinks by default, and then ignores the temperature."""
+    return {"thinking": {"type": "disabled"}} if provider == "deepseek" else {}
+
+
+def _llm_timeout(provider: str) -> float:
+    """Seconds to wait for one answer."""
+    default = 180 if provider == "deepseek" else 60
+    return float(os.getenv("LLM_TIMEOUT_SECONDS") or default)
+
+
+def _key_from_environment(provider: str) -> str | None:
+    """DeepSeek only ever gets its own key, never one of another provider."""
+    if provider == "deepseek":
+        return os.getenv("DEEPSEEK_API_KEY")
+    return (
+        os.getenv("OPENAI_API_KEY")
+        or os.getenv("GEMINI_API_KEY")
+        or os.getenv("META_API_KEY")
+    )
 
 
 def _log_llm_request(provider: str, url: str, payload: dict) -> None:
@@ -42,11 +71,21 @@ def _log_llm_response(provider: str, status_code: int, raw_text: str) -> None:
     print(f"[LLM RESPONSE] provider={provider} status={status_code}\n{raw_text}")
 
 
+def _parse_answer(content: Any) -> dict:
+    """The model's answer as a JSON object. Anything else is a failed call."""
+    if not content:
+        raise ValueError("the model returned an empty answer")
+    answer = json.loads(content)
+    if not isinstance(answer, dict):
+        raise ValueError(f"the model did not return a JSON object: {content[:200]!r}")
+    return answer
+
+
 def _call_chat_completions_provider(provider: str, headers: dict, req: dict) -> dict:
     """OpenAI/Gemini both expose an OpenAI-compatible /chat/completions
     surface, so they share this one request/response shape. `req` carries
     prompt/system_prompt/model/temperature."""
-    url, default_model = _CHAT_COMPLETIONS_CONFIG[provider]
+    url, default_model = _chat_url(provider), _CHAT_COMPLETIONS_CONFIG[provider][1]
     payload = {
         "model": req["model"] or os.getenv("LLM_MODEL", default_model),
         "messages": [
@@ -55,15 +94,15 @@ def _call_chat_completions_provider(provider: str, headers: dict, req: dict) -> 
         ],
         "response_format": {"type": "json_object"},
         "temperature": req["temperature"],
+        **_extra_settings(provider),
     }
     _log_llm_request(provider, url, payload)
     res = requests.post(
-        url, headers=headers, json=payload, timeout=_LLM_REQUEST_TIMEOUT
+        url, headers=headers, json=payload, timeout=_llm_timeout(provider)
     )
     _log_llm_response(provider, res.status_code, res.text)
     res.raise_for_status()
-    content = res.json()["choices"][0]["message"]["content"]
-    return json.loads(content)
+    return _parse_answer(res.json()["choices"][0]["message"]["content"])
 
 
 def _call_meta_provider(headers: dict, req: dict) -> dict:
@@ -92,7 +131,7 @@ def _call_meta_provider(headers: dict, req: dict) -> dict:
     }
     _log_llm_request("meta", url, payload)
     res = requests.post(
-        url, headers=headers, json=payload, timeout=_LLM_REQUEST_TIMEOUT
+        url, headers=headers, json=payload, timeout=_llm_timeout("meta")
     )
     _log_llm_response("meta", res.status_code, res.text)
     res.raise_for_status()
@@ -103,7 +142,7 @@ def _call_meta_provider(headers: dict, req: dict) -> dict:
     )
     if not message_item or not message_item.get("content"):
         raise ValueError(f"Unexpected response shape from Meta API: {data!r}")
-    return json.loads(message_item["content"][0]["text"])
+    return _parse_answer(message_item["content"][0]["text"])
 
 
 def call_llm(
@@ -124,12 +163,7 @@ def call_llm(
         .lower()
         .strip()
     )
-    api_key = (
-        llm_settings.get("api_key")
-        or os.getenv("OPENAI_API_KEY")
-        or os.getenv("GEMINI_API_KEY")
-        or os.getenv("META_API_KEY")
-    )
+    api_key = llm_settings.get("api_key") or _key_from_environment(provider)
     if not api_key:
         raise ValueError(
             f"No API key configured for provider {provider!r} — connect one "
@@ -182,6 +216,72 @@ def _coerce_confidence(value: Any, default: float = 0.5) -> float:
         if text in _QUALITATIVE_CONFIDENCE:
             return _QUALITATIVE_CONFIDENCE[text]
     return default
+
+
+# A failed LLM call, or a reply that is not in the expected form.
+LLM_ERRORS = (
+    ValueError,
+    LookupError,
+    TypeError,
+    AttributeError,
+    requests.RequestException,
+)
+
+
+class IncidentFailedError(RuntimeError):
+    """A whole-system incident could not be diagnosed by the models."""
+
+
+def _describe_finding(agent: Dict[str, Any]) -> str:
+    """One specialist's finding, saying plainly when it had nothing to look at."""
+    name = agent["name"].upper()
+    if agent.get("source") == "no_data":
+        return f"- {name} specialist: had no evidence to look at."
+    return f"- {name} specialist (confidence {agent['confidence']}): {agent['finding']}"
+
+
+def diagnose_incident(
+    agents: List[Dict[str, Any]],
+    incident: Dict[str, Any],
+    llm_config: Dict[str, Any],
+) -> Dict[str, Any]:
+    """The main agent's diagnosis of a whole-system incident.
+
+    There is no rule-based stand-in. If a specialist or this call failed, it
+    raises, so an incomplete run cannot be taken for a normal one.
+    """
+    failed = [f"{a['name']} ({a.get('error')})" for a in agents if a.get("llm_failed")]
+    if failed:
+        raise IncidentFailedError(f"specialists failed: {'; '.join(failed)}")
+    prompt = "\n\n".join(
+        [
+            "You lead a team of five specialists investigating an incident.",
+            incident["briefing"],
+            "Their findings:\n" + "\n".join(_describe_finding(a) for a in agents),
+            incident["answer_format"],
+        ]
+    )
+    try:
+        answer = call_llm(
+            prompt=prompt,
+            system_prompt=(
+                "You are an expert incident investigator. You output strictly JSON."
+            ),
+            llm_settings=llm_config,
+            temperature=float(llm_config.get("temperature") or 0.0),
+        )
+    except LLM_ERRORS as exc:
+        raise IncidentFailedError(
+            f"main agent failed: {type(exc).__name__}: {exc}"
+        ) from exc
+    missing = [field for field in incident["answer_fields"] if field not in answer]
+    if missing:
+        raise IncidentFailedError(f"main agent left out: {', '.join(missing)}")
+    return {
+        **{field: answer[field] for field in incident["answer_fields"]},
+        "agents": agents,
+        "generation_source": "llm",
+    }
 
 
 class ConsensusEngine:
@@ -241,8 +341,7 @@ class ConsensusEngine:
                     f"{agent_findings}\n\n"
                     f"Correlate these findings to determine the root cause.\n"
                     f"Your response MUST be a JSON object with fields:\n"
-                    f"- 'title': A short title "
-                    f"(e.g. 'OOM Killed on billing-service').\n"
+                    f"- 'title': A short title.\n"
                     f"- 'summary': A high-level description of impact.\n"
                     f"- 'cause': A detailed explanation of the root cause.\n"
                     f"- 'recommendation': Actionable SRE remediation steps.\n"
@@ -276,29 +375,26 @@ class ConsensusEngine:
                     "confidence",
                     "evidence",
                 ]
-                if all(k in llm_res for k in required):
-                    pct = int(_coerce_confidence(llm_res.get("confidence")) * 100)
-                    return {
-                        "title": str(llm_res["title"]),
-                        "summary": str(llm_res["summary"]),
-                        "cause": str(llm_res["cause"]),
-                        "recommendation": str(llm_res["recommendation"]),
-                        "severity": str(llm_res["severity"]).upper(),
-                        "relevant_evidence": [
-                            {"label": a["name"].upper(), "detail": a["finding"]}
-                            for a in agents
-                        ],
-                        "evidence": [f"Consensus Engine confidence: {pct}%"]
-                        + list(llm_res["evidence"]),
-                        "agents": agents,
-                        "generation_source": "llm",
-                    }
-        except (
-            ValueError,
-            KeyError,
-            requests.RequestException,
-            json.JSONDecodeError,
-        ) as e:
+                missing = [k for k in required if k not in llm_res]
+                if missing:
+                    raise ValueError(f"the answer left out: {', '.join(missing)}")
+                pct = int(_coerce_confidence(llm_res.get("confidence")) * 100)
+                return {
+                    "title": str(llm_res["title"]),
+                    "summary": str(llm_res["summary"]),
+                    "cause": str(llm_res["cause"]),
+                    "recommendation": str(llm_res["recommendation"]),
+                    "severity": str(llm_res["severity"]).upper(),
+                    "relevant_evidence": [
+                        {"label": a["name"].upper(), "detail": a["finding"]}
+                        for a in agents
+                    ],
+                    "evidence": [f"Consensus Engine confidence: {pct}%"]
+                    + list(llm_res["evidence"]),
+                    "agents": agents,
+                    "generation_source": "llm",
+                }
+        except LLM_ERRORS as e:
             print(
                 "ConsensusEngine LLM resolution failed, "
                 f"falling back to rule-based logic: {str(e)}"
@@ -451,17 +547,35 @@ class OrchestratorHandler(http.server.BaseHTTPRequestHandler):
             )
             return
 
-        consensus_res = ConsensusEngine.resolve_incident(
-            agents,
-            pod_name,
-            payload.get("pod_status", "Unknown"),
-            llm_config={
-                "provider": payload.get("llm_provider"),
-                "api_key": payload.get("llm_api_key"),
-                "model": payload.get("llm_model"),
-                "temperature": payload.get("llm_temperature", 0.1),
-            },
-        )
+        llm_config = {
+            "provider": payload.get("llm_provider"),
+            "api_key": payload.get("llm_api_key"),
+            "model": payload.get("llm_model"),
+            "temperature": payload.get("llm_temperature", 0.1),
+        }
+        if payload.get("incident"):
+            try:
+                consensus_res = diagnose_incident(
+                    agents, payload["incident"], llm_config
+                )
+            except IncidentFailedError as exc:
+                self._send_json(
+                    502,
+                    {
+                        "status": "error",
+                        "service": "agent-orchestrator",
+                        "error": str(exc),
+                        "agents": agents,
+                    },
+                )
+                return
+        else:
+            consensus_res = ConsensusEngine.resolve_incident(
+                agents,
+                pod_name,
+                payload.get("pod_status", "Unknown"),
+                llm_config=llm_config,
+            )
         self._send_json(
             200,
             {
@@ -486,10 +600,11 @@ class OrchestratorHandler(http.server.BaseHTTPRequestHandler):
                 "llm_provider": payload.get("llm_provider"),
                 "llm_api_key": payload.get("llm_api_key"),
                 "llm_model": payload.get("llm_model"),
+                "llm_temperature": payload.get("llm_temperature", 0.1),
+                "incident": payload.get("incident"),
             },
-            # 5 sequential specialists at up to 60s each is 300s worst case;
-            # this must clear that with margin.
-            timeout=360,
+            # Five specialists one after the other, with a margin.
+            timeout=5 * _llm_timeout(payload.get("llm_provider") or "") + 60,
         )
         if engine_res.status_code != 200:
             raise ValueError(f"HTTP {engine_res.status_code}: {engine_res.text[:300]}")

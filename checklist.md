@@ -63,8 +63,8 @@ Tested: 21 and 23 December 2026. Code: `main` at `a0f595d`.
 ### 2.4 Invented facts
 
 - [x] Remove the hardcoded pod status `Failed` (`seeding.py:174`, `self_consistency.py:119`), deployment status `Degraded` (`seeding.py:189`), log level `ERROR` (`seeding.py:244`) and the made-up commit (`seeding.py:214`). None come from the dataset. The invented host node and deployment are gone too.
-- [ ] The benchmark graph now holds only a pod, a service, logs and one metric, so there is almost no real topology for graph retrieval to use. Add service-to-service links if the dataset has them.
-- [ ] Log timestamps are still made up (60 seconds apart). Use the real ones.
+- [x] The benchmark graph now holds only a pod, a service, logs and one metric, so there is almost no real topology for graph retrieval to use. Add service-to-service links if the dataset has them. Done for the OpenRCA 2.0 incidents. The old RCAEval scenarios are unchanged.
+- [x] Log timestamps are still made up (60 seconds apart). Use the real ones. Done for the OpenRCA 2.0 incidents only.
 
 ### 2.5 Failures that look like results
 
@@ -94,8 +94,8 @@ I rescored the same 1,950 claims with search working. This needed no LLM:
 - [x] **No data reported as "normal".** Monitoring says metrics are "within normal operational limits" at 0.8 confidence for a pod that does not exist (`services/investigation-engine/main.py:432`). It should say "no data".
 - [x] **Security agent fires on a name.** The keyword `auth` matches `ts-auth-service` (`:799`). It fired in 6 scenarios, but only 2 had real credential words.
 - [x] **A pod is its own noisy neighbour.** The query does not exclude the pod itself (`:709-714`), which pushes answers towards "noisy neighbour".
-- [ ] **Leading prompts.** The topology prompt asks for noisy neighbours (`:736`), and similar hints appear in the security and consensus prompts. *Read only.*
-- [ ] **Temperature.** The five specialists always use 0.1. Only the consensus step uses 0.8, so self-consistency samples vary less than the write-up implies.
+- [x] **Leading prompts.** The topology prompt asks for noisy neighbours (`:736`), and similar hints appear in the security and consensus prompts. *Read only.*
+- [x] **Temperature.** The five specialists always used 0.1. They now use the temperature of the run. Before, only the consensus step used 0.8, so self-consistency samples varied less than the write-up implies.
 
 **What works:** specialist findings reach the consensus step, the three context conditions send different prompts, and the correct answer does not leak into them. When the LLM fails completely, a self-consistency run retries three times and then stops with an error.
 
@@ -165,11 +165,18 @@ Rescored on the published claims, with no LLM calls. The rules were adjusted on 
 - [ ] **5.1 Dangerous test.** `cmd/cloudgraph/uninstall_test.go` runs the real `helm uninstall` and `kubectl delete namespace`. Do not run `go test ./...` on your Mac until those commands are faked.
 - [ ] **5.2 API key exposed.** `GET /api/v1/settings` returns the saved LLM key in plain text with no login (`services/api/app/routers/settings.py:11-29`). Confirmed with a dummy key.
 - [ ] **5.3 Open reset.** `POST /api/v1/demo/reset` deletes the whole graph, including saved settings, with no login (`services/api/app/main.py:653`). Any website may call the API (`:80`). Both confirmed.
-- [ ] **5.4 Made-up accuracy numbers.** The benchmark page starts with hardcoded scores such as 0.83 (`services/api/app/routers/benchmark.py:28-80`). Remove them.
+- [ ] **5.4 Made-up accuracy numbers.** The page no longer shows them before a run, but "Export" still hands out hardcoded scores such as 0.83 (`services/api/app/routers/benchmark.py:24-80`, `:419`). Remove them.
 - [ ] **5.5 Default confidence.** The UI shows 80% and 75% when no confidence exists (`services/ui/static/diagnosis.js:184-189`). *Read only.*
 - [ ] **5.6 Unescaped HTML** in the same page (`diagnosis.js:191` onward). *Read only.*
 - [x] **5.7 Tests that look frozen.** Six Python tests each run the full benchmark. With no agent service running, retry waits alone take about 11 minutes per test (`services/api/app/research/evaluation.py:310-311`). Set the wait to 0 in tests: both files then finish in about a minute. I did this in a copy and changed no assertions.
 - [ ] **5.8 Add tests for the bugs in sections 2 to 4.** Done for section 2 (`services/api/tests/test_experiment_validity.py`) and section 4 (`test_claim_verifier.py`, `test_gpcs.py`, `test_self_consistency.py`). All 135 tests pass today while those bugs exist.
+
+**Found on 25 December by running the whole system on fresh databases with a stand-in LLM.** None of these touch experiment 4: it builds its own service links and checks claims only against the incident's own records.
+
+- [ ] **5.9 The app treats its own answers as evidence.** Each diagnosis is saved and made searchable (`services/api/app/main.py`, `_investigate_pod`). The next one then marks a claim as "Supported" by quoting the earlier AI answer. After a few runs the real log line dropped out of the top 5 search results. Leave saved incidents out of the evidence.
+- [ ] **5.10 Service links from traces are wrong.** Only one span is kept per trace (`services/api/app/adapters/tempo.py`), so real links are missed. The code then guesses from names and added a false link, frontend to payment (`graph_constructor.py:83-105`). The real calls were frontend to cart to payment. The OTLP route also builds no links by itself.
+- [ ] **5.11 Pod status updates fail without the APOC plugin.** `POST /api/v1/telemetry/pods/status` returns error 500 (`graph_constructor.py:118`). Docker Compose turns APOC on; the Helm chart does not. Use Neo4j's own `randomUUID()`.
+- [ ] **5.12 OTLP histograms are dropped silently.** The sender gets "success" but nothing is stored. Latency is usually sent this way.
 
 ---
 
@@ -177,7 +184,7 @@ Rescored on the published claims, with no LLM calls. The rules were adjusted on 
 
 All from the saved results, not rerun.
 
-- [ ] Select log lines from **after** the fault. The first 12 chosen are from about 60 seconds before it (`N_LOG_OBSERVATIONS`, `services/api/scripts/build_rcaeval_dataset.py:83`).
+- [x] Select log lines from **after** the fault (done for the OpenRCA 2.0 incidents). The first 12 chosen are from about 60 seconds before it (`N_LOG_OBSERVATIONS`, `services/api/scripts/build_rcaeval_dataset.py:83`).
 - [ ] Fix or drop scenarios whose key metric is missing: `rcaeval-07` (disk), `rcaeval-15` (memory) and `rcaeval-08` (disk is 0).
 - [ ] Get reliable labels. Only 93 of 1,950 claims have one, set by text patterns. Plan: use OpenRCA 2.0, which has labels already (section 8 step 5).
 - [ ] Run each case several times. There is one run per case now, with no statistics.
@@ -216,6 +223,6 @@ All from the saved results, not rerun.
 
 - Real LLM answers, and a full 54-run evaluation.
 - Deploying the Helm chart to a cluster.
-- The UI in a browser.
+- The Discover Cluster, Reset Topology and Run Benchmark buttons. The pages themselves, diagnosis and search were tried in a browser on 25 December and work.
 - Live Prometheus, Loki and Tempo data. Those three Go checks skip outside a cluster, yet the test still reports a pass.
 - The extra commit on `fix/ingestion-pipeline` (`b2f2cc0`), which is not on `main`. It also creates Qdrant collections if Qdrant starts late, so consider merging it.

@@ -1,0 +1,13 @@
+incident,system,faults,condition,right_service,right_fault_type,path_found,path_correct,cost,tokens,calls
+orca-2dbd7b70,hs,service_down,raw,1.0,1.0,1.0,1.0,0.009001660000000002,75847,21
+orca-2dbd7b70,hs,service_down,search,1.0,1.0,1.0,1.0,0.00679424,43418,21
+orca-2dbd7b70,hs,service_down,hybrid,1.0,1.0,1.0,1.0,0.0063405399999999995,43052,21
+orca-2dbd7b70,hs,service_down,single,1.0,1.0,1.0,1.0,0.0018611799999999998,9798,6
+orca-df77599d,otel-demo,service_down,raw,1.0,1.0,0.8888888888888888,0.8148148148148149,0.00981204,80859,21
+orca-df77599d,otel-demo,service_down,search,1.0,0.6666666666666666,0.7777777777777777,0.6296296296296297,0.00829559,46056,21
+orca-df77599d,otel-demo,service_down,hybrid,1.0,1.0,0.7777777777777778,1.0,0.008214139999999998,46311,21
+orca-df77599d,otel-demo,service_down,single,1.0,1.0,0.8333333333333334,1.0,0.00216417,10169,6
+orca-9938cfcb,ts,memory_stress,raw,1.0,0.0,1.0,0.8888888888888888,0.02111515,265433,21
+orca-9938cfcb,ts,memory_stress,search,1.0,0.0,1.0,1.0,0.007890050000000001,55609,21
+orca-9938cfcb,ts,memory_stress,hybrid,1.0,0.0,1.0,0.7999999999999999,0.00929204,56544,21
+orca-9938cfcb,ts,memory_stress,single,1.0,0.0,1.0,0.7999999999999999,0.0026936,12638,6

@@ -9,6 +9,7 @@ import re
 import http.server
 import socketserver
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from typing import List, Dict, Any
 import requests
 
@@ -27,6 +28,50 @@ except ImportError:
         """Stub for neo4j.exceptions.ServiceUnavailable when driver is unavailable."""
 
 
+_CHAT_COMPLETIONS_CONFIG = {
+    "openai": (
+        "https://api.openai.com/v1/chat/completions",
+        "gpt-4o-mini",
+    ),
+    "gemini": (
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "gemini-1.5-flash",
+    ),
+    "deepseek": ("https://api.deepseek.com/chat/completions", "deepseek-v4-pro"),
+}
+
+
+def _chat_url(provider: str) -> str:
+    """Where chat completions go. An experiment points DeepSeek at its gateway,
+    which logs every call and enforces the spending cap."""
+    if provider == "deepseek":
+        base = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
+        return f"{base.rstrip('/')}/chat/completions"
+    return _CHAT_COMPLETIONS_CONFIG[provider][0]
+
+
+def _extra_settings(provider: str) -> dict:
+    """DeepSeek thinks by default, and then ignores the temperature."""
+    return {"thinking": {"type": "disabled"}} if provider == "deepseek" else {}
+
+
+def _llm_timeout(provider: str) -> float:
+    """Seconds to wait for one answer."""
+    default = 180 if provider == "deepseek" else 60
+    return float(os.getenv("LLM_TIMEOUT_SECONDS") or default)
+
+
+def _key_from_environment(provider: str) -> str | None:
+    """DeepSeek only ever gets its own key, never one of another provider."""
+    if provider == "deepseek":
+        return os.getenv("DEEPSEEK_API_KEY")
+    return (
+        os.getenv("OPENAI_API_KEY")
+        or os.getenv("GEMINI_API_KEY")
+        or os.getenv("META_API_KEY")
+    )
+
+
 def _log_llm_request(provider: str, url: str, payload: dict) -> None:
     """Log the outgoing LLM call — safe to dump the payload verbatim since
     the API key lives in the headers, not here."""
@@ -42,7 +87,17 @@ def _log_llm_response(provider: str, status_code: int, raw_text: str) -> None:
     print(f"[LLM RESPONSE] provider={provider} status={status_code}\n{raw_text}")
 
 
-def call_llm(
+def _parse_answer(content: Any) -> dict:
+    """The model's answer as a JSON object. Anything else is a failed call."""
+    if not content:
+        raise ValueError("the model returned an empty answer")
+    answer = json.loads(content)
+    if not isinstance(answer, dict):
+        raise ValueError(f"the model did not return a JSON object: {content[:200]!r}")
+    return answer
+
+
+def call_llm(  # pylint: disable=too-many-arguments,too-many-locals
     prompt: str,
     system_prompt: str = (
         "You are a helpful AIOps assistant. Output strictly valid JSON."
@@ -50,6 +105,7 @@ def call_llm(
     provider: str = "",
     api_key: str = "",
     model: str = "",
+    temperature: float = 0.1,
 ) -> dict:
     """Make a direct HTTP request to the configured cloud LLM provider and
     return parsed JSON. OpenAI and Gemini both expose an OpenAI-compatible
@@ -58,12 +114,7 @@ def call_llm(
     request/response shape — handled separately below.
     """
     provider = (provider or os.getenv("LLM_PROVIDER", "openai")).lower().strip()
-    api_key = (
-        api_key
-        or os.getenv("OPENAI_API_KEY")
-        or os.getenv("GEMINI_API_KEY")
-        or os.getenv("META_API_KEY")
-    )
+    api_key = api_key or _key_from_environment(provider)
     if not api_key:
         raise ValueError(
             f"No API key configured for provider {provider!r} — connect one "
@@ -73,20 +124,9 @@ def call_llm(
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-    timeout = 60
 
-    chat_completions_config = {
-        "openai": (
-            "https://api.openai.com/v1/chat/completions",
-            "gpt-4o-mini",
-        ),
-        "gemini": (
-            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-            "gemini-1.5-flash",
-        ),
-    }
-    if provider in chat_completions_config:
-        url, default_model = chat_completions_config[provider]
+    if provider in _CHAT_COMPLETIONS_CONFIG:
+        url, default_model = _chat_url(provider), _CHAT_COMPLETIONS_CONFIG[provider][1]
         model = model or os.getenv("LLM_MODEL", default_model)
         payload = {
             "model": model,
@@ -95,14 +135,16 @@ def call_llm(
                 {"role": "user", "content": prompt},
             ],
             "response_format": {"type": "json_object"},
-            "temperature": 0.1,
+            "temperature": temperature,
+            **_extra_settings(provider),
         }
         _log_llm_request(provider, url, payload)
-        res = requests.post(url, headers=headers, json=payload, timeout=timeout)
+        res = requests.post(
+            url, headers=headers, json=payload, timeout=_llm_timeout(provider)
+        )
         _log_llm_response(provider, res.status_code, res.text)
         res.raise_for_status()
-        content = res.json()["choices"][0]["message"]["content"]
-        return json.loads(content)
+        return _parse_answer(res.json()["choices"][0]["message"]["content"])
 
     if provider == "meta":
         # Shape taken from one real api.meta.ai/v1/responses example plus the
@@ -118,11 +160,13 @@ def call_llm(
                     "content": [{"type": "input_text", "text": prompt}],
                 }
             ],
-            "temperature": 0.1,
+            "temperature": temperature,
             "stream": False,
         }
         _log_llm_request("meta", url, payload)
-        res = requests.post(url, headers=headers, json=payload, timeout=timeout)
+        res = requests.post(
+            url, headers=headers, json=payload, timeout=_llm_timeout(provider)
+        )
         _log_llm_response("meta", res.status_code, res.text)
         res.raise_for_status()
         data = res.json()
@@ -132,12 +176,11 @@ def call_llm(
         )
         if not message_item or not message_item.get("content"):
             raise ValueError(f"Unexpected response shape from Meta API: {data!r}")
-        content = message_item["content"][0]["text"]
-        return json.loads(content)
+        return _parse_answer(message_item["content"][0]["text"])
 
     raise ValueError(
         f"Unsupported LLM provider: {provider!r} — must be one of "
-        f"{sorted(list(chat_completions_config) + ['meta'])}."
+        f"{sorted(list(_CHAT_COMPLETIONS_CONFIG) + ['meta'])}."
     )
 
 
@@ -229,6 +272,15 @@ GRAPH_ERRORS = (
     ServiceUnavailable,
 )
 
+# A failed LLM call, or a reply that is not in the expected form.
+LLM_ERRORS = (
+    ValueError,
+    LookupError,
+    TypeError,
+    AttributeError,
+    requests.RequestException,
+)
+
 # Whole words only: a bare "auth" substring also matched service names such as
 # ts-auth-service, so the security agent fired on every scenario about them.
 _CREDENTIAL_PATTERN = re.compile(
@@ -261,12 +313,7 @@ def _call_llm_agent(
                 api_key=api_key,
                 model=llm_model,
             )
-    except (
-        ValueError,
-        KeyError,
-        requests.RequestException,
-        json.JSONDecodeError,
-    ) as exc:
+    except LLM_ERRORS as exc:
         print(f"LLM Agent call failed: {str(exc)}")
     return None
 
@@ -376,7 +423,7 @@ def _analyze_deployments_rules(
 def _analyze_topology_rules(topology_info: dict, _metadata: dict) -> tuple[str, float]:
     """Helper to run rule-based topology neighbor analysis."""
     dependencies = topology_info.get("dependencies", [])
-    noisy_neighbors = topology_info.get("noisy_neighbors", [])
+    unhealthy = topology_info.get("unhealthy_pods_on_host", [])
     node_name = topology_info.get("node_name", "")
 
     finding = "Active dependency hierarchy mapped."
@@ -384,10 +431,10 @@ def _analyze_topology_rules(topology_info: dict, _metadata: dict) -> tuple[str, 
     if dependencies:
         finding += f" Relies on external services: {', '.join(dependencies)}."
 
-    if noisy_neighbors:
+    if unhealthy:
         finding += (
             f" Warning: Scheduled on host '{node_name}' "
-            f"alongside {len(noisy_neighbors)} failing pods."
+            f"alongside {len(unhealthy)} failing pods."
         )
         confidence = 0.86
     return finding, confidence
@@ -532,8 +579,7 @@ def run_monitoring_agent(  # pylint: disable=too-many-arguments,too-many-locals
     if metrics_log or _retrieved_evidence(retrieval_context):
         prompt = (
             f"You are a Specialist Monitoring Agent.\n"
-            f"Analyze metrics for Pod '{pod_name}' to check "
-            f"for anomalies.\n\n"
+            f"Analyze metrics for Pod '{pod_name}'.\n\n"
             f"Metrics:\n{json.dumps(metrics_log, indent=2)}\n\n"
         )
         _retrieved = _retrieval_items(retrieval_context)
@@ -611,8 +657,7 @@ def run_log_agent(  # pylint: disable=too-many-arguments,too-many-locals
     if logs_to_scan or _retrieved_evidence(retrieval_context):
         prompt = (
             f"You are a Specialist Log Agent.\n"
-            f"Analyze logs for Pod '{pod_name}' to check "
-            f"for failure patterns.\n\n"
+            f"Analyze logs for Pod '{pod_name}'.\n\n"
             f"Logs:\n{chr(10).join(logs_to_scan)}\n\n"
         )
         _retrieved = _retrieval_items(retrieval_context)
@@ -700,8 +745,7 @@ def run_deployment_agent(  # pylint: disable=too-many-arguments,too-many-locals
     if deployment_info or _retrieved_evidence(retrieval_context):
         prompt = (
             f"You are a Specialist Deployment Agent.\n"
-            f"Analyze deployment and Git status for Pod '{pod_name}' "
-            f"to check for regressions.\n\n"
+            f"Analyze deployment and Git status for Pod '{pod_name}'.\n\n"
             f"Deployment info:\n{json.dumps(deployment_info, indent=2)}\n\n"
         )
         _retrieved = _retrieval_items(retrieval_context)
@@ -787,13 +831,13 @@ def run_topology_agent(  # pylint: disable=too-many-arguments,too-many-locals
             topology_info = {
                 "dependencies": [d["service"] for d in dep_records],
                 "node_name": node_records[0]["node"] if node_records else "",
-                "noisy_neighbors": (
+                "unhealthy_pods_on_host": (
                     node_records[0]["bad_pods"] if node_records else []
                 ),
             }
             metadata = {
                 "dependencies": topology_info["dependencies"],
-                "noisy_neighbors": topology_info["noisy_neighbors"],
+                "unhealthy_pods_on_host": topology_info["unhealthy_pods_on_host"],
             }
     except GRAPH_ERRORS as exc:
         error = str(exc)
@@ -805,8 +849,8 @@ def run_topology_agent(  # pylint: disable=too-many-arguments,too-many-locals
     if has_topology or _retrieved_evidence(retrieval_context):
         prompt = (
             f"You are a Specialist Topology Agent.\n"
-            f"Analyze topology for Pod '{pod_name}' to check "
-            f"for noisy neighbors.\n\n"
+            f"Analyze how Pod '{pod_name}' relates to the services it calls "
+            f"and the host it runs on.\n\n"
             f"Topology:\n{json.dumps(topology_info, indent=2)}\n\n"
         )
         _retrieved = _retrieval_items(retrieval_context)
@@ -887,8 +931,7 @@ def run_security_agent(  # pylint: disable=too-many-arguments,too-many-locals
     if threat_detected:
         prompt = (
             f"You are a Specialist Security Agent.\n"
-            f"Analyze logs for Pod '{pod_name}' to check "
-            f"for credential leaks.\n\n"
+            f"Analyze access and authentication for Pod '{pod_name}'.\n\n"
             f"Logs:\n{chr(10).join(security_logs)}\n\n"
         )
         _retrieved = _retrieval_items(retrieval_context)
@@ -937,6 +980,96 @@ def run_security_agent(  # pylint: disable=too-many-arguments,too-many-locals
         "metadata": {"threat_detected": False},
         "source": "rules",
     }
+
+
+# What each specialist looks at in a whole-system incident. These say where to
+# look and never what to find: asking the topology agent about "noisy neighbors"
+# made it report them.
+INCIDENT_FOCUS = {
+    "monitoring": "the readings: CPU, memory, traffic, errors and response times",
+    "logs": "the log lines: what they say and how their number changed",
+    "deployments": (
+        "the state of the services: restarts, readiness and missing readings"
+    ),
+    "topology": (
+        "the calls between services: which service depends on which, and which "
+        "calls changed"
+    ),
+    "security": "access: authentication, permissions and credentials",
+}
+
+
+def _incident_prompt(name: str, incident: dict[str, Any]) -> str:
+    """The task of one specialist in a whole-system incident."""
+    parts = [
+        f"You are the {name} specialist in a team investigating an incident.",
+        incident["briefing"],
+        "Evidence:\n" + "\n".join(incident["evidence"]),
+    ]
+    if name == "topology" and incident["service_links"]:
+        parts.append(
+            "Service links in this evidence:\n" + "\n".join(incident["service_links"])
+        )
+    parts.append(
+        f"Look at {INCIDENT_FOCUS[name]}.\n"
+        "Report what the evidence shows. Copy service names and numbers exactly. "
+        "If it shows nothing of note in your area, say so."
+    )
+    parts.append("Output JSON with: 'finding' (text) and 'confidence' (0.0 to 1.0).")
+    return "\n\n".join(parts)
+
+
+def run_incident_specialist(
+    name: str, incident: dict[str, Any], llm_config: dict[str, Any]
+) -> Dict[str, Any]:
+    """One specialist's view of a whole-system incident.
+
+    Works from the supplied evidence only and never reads the database. There is
+    no rule-based stand-in: a failed call is reported as failed.
+    """
+    result = {"name": name, "metadata": {}, "confidence": 0.0}
+    if not incident["evidence"]:
+        return {**result, "finding": "No evidence was provided.", "source": "no_data"}
+    try:
+        answer = call_llm(
+            prompt=_incident_prompt(name, incident),
+            system_prompt=f"You are a {name} specialist AI. You output strictly JSON.",
+            provider=llm_config.get("provider") or "",
+            api_key=llm_config.get("api_key") or "",
+            model=llm_config.get("model") or "",
+            temperature=float(llm_config.get("temperature") or 0.0),
+        )
+        finding = answer["finding"]
+        if not isinstance(finding, str) or not finding.strip():
+            raise ValueError("the 'finding' is empty or not text")
+    except LLM_ERRORS as exc:
+        return {
+            **result,
+            "finding": "",
+            "source": "failed",
+            "llm_failed": True,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+    return {
+        **result,
+        "finding": finding,
+        "confidence": round(_coerce_confidence(answer.get("confidence")), 2),
+        "source": "llm",
+    }
+
+
+def run_incident_team(
+    incident: dict[str, Any], llm_config: dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """All five specialists. They do not see each other's work, so they can work
+    side by side."""
+    with ThreadPoolExecutor(len(INCIDENT_FOCUS)) as pool:
+        return list(
+            pool.map(
+                lambda name: run_incident_specialist(name, incident, llm_config),
+                INCIDENT_FOCUS,
+            )
+        )
 
 
 class InvestigationHandler(http.server.BaseHTTPRequestHandler):
@@ -1012,7 +1145,15 @@ class InvestigationHandler(http.server.BaseHTTPRequestHandler):
             "provider": payload.get("llm_provider"),
             "api_key": payload.get("llm_api_key"),
             "model": payload.get("llm_model"),
+            "temperature": payload.get("llm_temperature", 0.1),
         }
+        incident = payload.get("incident")
+        if incident:
+            return {
+                "status": "success",
+                "service": "investigation-engine",
+                "agents": run_incident_team(incident, llm_config),
+            }
 
         # All 5 specialists, sequentially. No inter-agent pacing: add backoff if
         # a real rate limit shows up rather than guessing at per-tier limits.

@@ -22,6 +22,7 @@ from qdrant_client.models import (
 from app.database.neo4j_client import NEO4J_CONNECTION_ERRORS, neo4j_client
 from app.database.qdrant import QDRANT_ERRORS, qdrant_client
 from app.demo.datasets import scenario_incident_time
+from app.demo.system_seeding import is_system_scenario, seed_system_scenario
 from app.dependencies import semantic_store
 from app.services.semantic_store import EvidenceUnavailableError
 
@@ -86,7 +87,7 @@ def _observed_target_metric(
 # share the same ids and timestamps, so the locals are the shared state of a
 # single transaction rather than separable steps.
 def seed_scenario_data(scenario: Dict[str, Any]) -> None:
-    # pylint: disable=too-many-locals
+    # pylint: disable=too-many-locals,too-many-branches
     """Seed Neo4j graph nodes and Qdrant semantic vectors for a benchmark
     scenario.
 
@@ -103,6 +104,9 @@ def seed_scenario_data(scenario: Dict[str, Any]) -> None:
 
     In strict mode (see evaluation_store) a seeding failure raises.
     """
+    if is_system_scenario(scenario):
+        seed_system_scenario(scenario)
+        return
     scenario_id = scenario["id"]
     target_service = scenario["target_service"]
     target_entity = scenario["target_entity"]

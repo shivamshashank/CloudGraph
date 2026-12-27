@@ -130,7 +130,7 @@ repos:
         args: [--fix]
         # Trace documents reproduce captured LLM request/response bodies
         # verbatim. Reformatting them would alter the evidence.
-        exclude: ^experiment-[12]-[a-z-]+/traces/.*TRACE
+        exclude: ^(experiment-[12]-[a-z-]+/traces/.*TRACE|experiment-4-[a-z-]+/results/.*/traces/)
 
   - repo: local
     hooks:

@@ -1,0 +1,16 @@
+incident,system,faults,condition,right_service,right_fault_type,path_found,path_correct,cost,tokens,calls
+orca-9dae2228,hs,network_cut service_down,none,0.0,0.0,0.0,0.0,0.0014951300000000001,4989,6
+orca-9dae2228,hs,network_cut service_down,raw,1.0,1.0,1.0,1.0,0.009847539999999998,74102,21
+orca-9dae2228,hs,network_cut service_down,search,0.0,0.0,1.0,1.0,0.0063329400000000004,30833,21
+orca-9dae2228,hs,network_cut service_down,hybrid,0.0,0.0,1.0,1.0,0.005508389999999999,30119,21
+orca-9dae2228,hs,network_cut service_down,single,0.0,0.0,0.7777777777777777,1.0,0.00156857,6904,6
+orca-f3f0b66c,otel-demo,service_down,none,0.3333333333333333,0.0,0.16666666666666666,0.3333333333333333,0.00169913,5503,6
+orca-f3f0b66c,otel-demo,service_down,raw,1.0,0.3333333333333333,1.0,1.0,0.011005839999999996,102341,21
+orca-f3f0b66c,otel-demo,service_down,search,1.0,0.0,1.0,1.0,0.00661817,33571,21
+orca-f3f0b66c,otel-demo,service_down,hybrid,1.0,0.0,1.0,1.0,0.006124270000000001,33351,21
+orca-f3f0b66c,otel-demo,service_down,single,1.0,0.0,1.0,1.0,0.00191508,8052,6
+orca-5b976a3c,ts,code_error,none,0.0,0.0,0.0,0.0,0.00160494,5645,6
+orca-5b976a3c,ts,code_error,raw,1.0,1.0,0.14285714285714285,1.0,0.01951891,246268,21
+orca-5b976a3c,ts,code_error,search,1.0,0.6666666666666666,0.14285714285714285,1.0,0.00759532,42698,21
+orca-5b976a3c,ts,code_error,hybrid,1.0,0.6666666666666666,0.14285714285714285,1.0,0.0061531200000000015,41389,21
+orca-5b976a3c,ts,code_error,single,1.0,0.0,0.14285714285714285,0.75,0.0021304099999999997,9783,6

@@ -1,0 +1,16 @@
+incident,system,faults,condition,right_service,right_fault_type,path_found,path_correct,cost,tokens,calls
+orca-49151f24,hs,network_delay,none,0.0,0.0,0.0,0.0,0.00135906,4634,6
+orca-49151f24,hs,network_delay,raw,0.0,0.0,1.0,1.0,0.0095023,72909,21
+orca-49151f24,hs,network_delay,search,0.0,0.0,1.0,1.0,0.0064403,30413,21
+orca-49151f24,hs,network_delay,hybrid,0.0,0.0,1.0,1.0,0.005736499999999999,29838,21
+orca-49151f24,hs,network_delay,single,0.0,0.0,1.0,1.0,0.00187367,7504,6
+orca-aafcc2da,otel-demo,service_down,none,0.0,0.0,0.0,0.0,0.0013436,4508,6
+orca-aafcc2da,otel-demo,service_down,raw,1.0,1.0,0.7777777777777777,1.0,0.009912510000000001,89551,21
+orca-aafcc2da,otel-demo,service_down,search,1.0,0.0,0.6666666666666666,1.0,0.005842699999999999,29099,21
+orca-aafcc2da,otel-demo,service_down,hybrid,1.0,0.6666666666666666,0.7777777777777777,1.0,0.0061902,31198,21
+orca-aafcc2da,otel-demo,service_down,single,1.0,0.6666666666666666,0.6666666666666666,1.0,0.0019090700000000001,7557,6
+orca-c62da80f,ts,request_abort,none,0.0,0.0,0.16666666666666666,0.4444444444444444,0.00176019,5993,6
+orca-c62da80f,ts,request_abort,raw,1.0,0.0,1.0,1.0,0.020797209999999997,249459,21
+orca-c62da80f,ts,request_abort,search,1.0,0.0,0.9166666666666666,1.0,0.00841557,40008,21
+orca-c62da80f,ts,request_abort,hybrid,0.3333333333333333,0.0,1.0,0.8666666666666667,0.00819661,39612,21
+orca-c62da80f,ts,request_abort,single,1.0,0.3333333333333333,0.9166666666666666,0.9333333333333332,0.00265309,9683,6

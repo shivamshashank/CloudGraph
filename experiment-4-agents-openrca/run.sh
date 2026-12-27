@@ -1,0 +1,53 @@
+#!/bin/bash
+# Runs experiment 4 with its own Neo4j and Qdrant. Only Docker is needed.
+#
+#   ./run.sh <results folder> <incident list> <cap in dollars> [more options]
+#   ./run.sh results/stand-in incidents/trial.txt 1 --stand-in      (free, no real LLM)
+#
+# Run the same command again to carry on after a stop. The key is read from
+# DEEPSEEK_API_KEY in the .env file at the top of the repository.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname "$here")
+out=${1:?results folder} list=${2:?incident list} cap=${3:?cap in dollars}
+shift 3
+# Set another name to run two at the same time.
+name=${EXPERIMENT_NAME:-cg-exp4}
+image=cloudgraph-experiment
+
+if [ -f "$root/.env" ]; then
+  DEEPSEEK_API_KEY=$(sed -n 's/^DEEPSEEK_API_KEY=//p' "$root/.env" | tr -d "\"'\r")
+  export DEEPSEEK_API_KEY
+fi
+commit=$(git -C "$root" rev-parse HEAD)
+[ -z "$(git -C "$root" status --porcelain)" ] || commit="$commit with changes"
+
+cleanup() {
+  docker rm -f "$name-neo4j" "$name-qdrant" >/dev/null 2>&1 || true
+  docker network rm "$name" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+cleanup
+
+docker build -q -t "$image" "$root/services/api" >/dev/null
+docker network create "$name" >/dev/null
+docker run -d --name "$name-neo4j" --network "$name" -e NEO4J_AUTH=none \
+  neo4j:5.18.0-community >/dev/null
+docker run -d --name "$name-qdrant" --network "$name" qdrant/qdrant:v1.18.2 >/dev/null
+until docker exec "$name-neo4j" cypher-shell "RETURN 1" >/dev/null 2>&1; do sleep 2; done
+
+in_container() {
+  docker run --rm --network "$name" -w /tmp \
+    -e DEEPSEEK_API_KEY -e CLOUDGRAPH_GIT_COMMIT="$commit" -e HF_HUB_OFFLINE=1 \
+    -e NEO4J_AUTH=none -e NEO4J_URI="bolt://$name-neo4j:7687" \
+    -e QDRANT_HOST="$name-qdrant" \
+    -v "$root/services:/repo/services:ro" -v "$here:/exp" \
+    "$image" python "/repo/services/api/scripts/$script" "$@"
+}
+script=run_openrca.py
+in_container run --data /exp/data --out "/exp/$out" --incidents "/exp/$list" \
+  --cap "$cap" "$@"
+in_container score --data /exp/data --out "/exp/$out"
+script=trace_openrca.py
+in_container --data /exp/data --out "/exp/$out"

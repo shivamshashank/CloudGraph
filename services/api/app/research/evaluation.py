@@ -130,6 +130,7 @@ def run_raw_context_search(
                 RETURN labels(n) as labels, n.name as name, n.status as status,
                        n.title as title, properties(n) as properties,
                        elementId(n) as id
+                ORDER BY labels, n.name, n.id
                 """,
                 {"scenario_id": scenario_id},
             )
@@ -152,7 +153,10 @@ def run_raw_context_search(
         # limit=50 is well above any scenario's seeded doc count; stands in for
         # "fetch everything" without a scroll API (see docstring).
         semantic_hits = semantic_store.search(query, limit=50, scenario_id=scenario_id)
-        raw_results.extend(semantic_hits)
+        # Both stores hold the same evidence. Without this, every line found in
+        # both was returned twice.
+        known = {item["properties"].get("message") for item in raw_results}
+        raw_results.extend(hit for hit in semantic_hits if hit["text"] not in known)
     except (RuntimeError, ValueError) as exc:
         _retrieval_failed("Raw-context vector search", exc)
 

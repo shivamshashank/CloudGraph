@@ -1,0 +1,29 @@
+{
+  "model": "deepseek-flash",
+  "thinking": "off",
+  "max_tokens": 8192,
+  "samples": 3,
+  "temperature": 0.8,
+  "conditions": [
+    "none",
+    "raw",
+    "search",
+    "hybrid",
+    "single"
+  ],
+  "stand_in": false,
+  "incidents": [
+    "orca-9dae2228",
+    "orca-f3f0b66c",
+    "orca-5b976a3c"
+  ],
+  "incidents_sha256": "7de42433f9fdea56bd9eeac84a81ffc30657f0a7732b7719f8d26fcb2ac20345",
+  "code_sha256": "26adfa8655c1cb02be5dbc80bfd01f32f80aaa59c9c74b93c62a4b5cb29a5897",
+  "git_commit": "4138409dc0f5471d84a187534d0c0bc8f93acbde with changes",
+  "prices": {
+    "cached": 0.003,
+    "input": 0.15,
+    "output": 0.6
+  },
+  "started": "2026-12-27T03:08:07+00:00"
+}

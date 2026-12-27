@@ -52,6 +52,9 @@ it is not a probability.
 - **Strain claims** that name no cause ("carts experienced CPU exhaustion") are
   supported if that resource rose at least 1.5 times and more than the pod's other
   recorded resources.
+- **Missing readings** ("geo had no CPU or memory readings after 1777686933") are
+  supported if the record says the same about every service named, and contradicted if
+  one of them does have readings. "geo crashed" says more than that and stays unchecked.
 
 ### Results on the published claims
 

@@ -23,7 +23,15 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import requests
 
+from app.demo.system_seeding import is_system_scenario
 from app.research.claim_verifier import CONFLICT, SAME, compare_claims, names_in
+from app.research.diagnosis import (
+    InvalidDiagnosis,
+    answer_format,
+    briefing,
+    build_incident,
+    read_diagnosis,
+)
 from app.research.gpcs import GraphProvenanceClaimScorer, call_llm
 from app.research.llm_settings import load_stored_llm_settings
 from app.services.embeddings import SentenceTransformerEmbedder
@@ -66,6 +74,8 @@ _QUOTA_EXHAUSTED_MARKERS = (
     "rate_limit_exceeded",
     "429",
     "too many requests",
+    # The spending cap of an experiment, or an empty account.
+    "402 client error",
 )
 
 
@@ -154,8 +164,9 @@ def _request_one_sample(
         response = requests.post(
             f"{orch_addr.rstrip('/')}/orchestrate",
             json=request_payload,
-            # Must exceed the orchestrator's 360s wait plus 60s for consensus.
-            timeout=600,
+            # Must exceed the orchestrator's 360s wait plus 60s for consensus. In
+            # an experiment the gateway may repeat a slow call several times.
+            timeout=4000 if is_system_scenario(scenario) else 600,
         )
     except requests.RequestException as exc:
         _log(None, None, str(exc))
@@ -167,7 +178,8 @@ def _request_one_sample(
         _log(response.status_code, None, f"HTTP {response.status_code}")
         raise SelfConsistencyUnavailableError(
             f"agent-orchestrator returned HTTP {response.status_code} "
-            f"for scenario {scenario['id']}: {response.text[:300]}"
+            f"for scenario {scenario['id']}: {response.text[:300]}",
+            retryable=not _is_quota_exhausted_reason(response.text),
         )
 
     rdata = response.json()
@@ -198,7 +210,23 @@ def _request_one_sample(
             "specialists fell back to rules after a failed LLM call: "
             f"{failed_specialists(consensus)}"
         )
-    return consensus
+    return _with_diagnosis(consensus, scenario)
+
+
+def _with_diagnosis(answer: Dict[str, Any], scenario: Dict[str, Any]) -> Dict[str, Any]:
+    """Add the diagnosis to be scored, or fail if the answer has none.
+
+    Only whole-system incidents ask for one.
+    """
+    if not is_system_scenario(scenario):
+        return answer
+    try:
+        diagnosis = read_diagnosis(answer, scenario["services"])
+    except InvalidDiagnosis as exc:
+        raise SelfConsistencyUnavailableError(
+            f"the diagnosis for {scenario['id']} has the wrong form: {exc}"
+        ) from exc
+    return {**answer, "diagnosis": diagnosis}
 
 
 RETRY_BACKOFF_SECONDS = 4.0
@@ -245,7 +273,15 @@ def build_incident_request(
     "none" was not a no-context floor and raw/hybrid mostly repeated evidence
     that was already present. The dataset records no pod status, so none is
     claimed.
+
+    For a whole-system incident the agents get what users noticed and the names
+    of all services instead of one suspect (see app.research.diagnosis).
     """
+    if is_system_scenario(scenario):
+        return {
+            "incident": build_incident(scenario, retrieval_results),
+            "direct_telemetry": False,
+        }
     return {
         "pod_id": scenario["target_entity"],
         "pod_name": scenario["target_entity"],
@@ -462,6 +498,8 @@ def _score_claim_recurrence(
 
 def _service_names(scenario: Dict[str, Any]) -> set[str]:
     """Service names in the scenario's telemetry. Only used to read claims."""
+    if is_system_scenario(scenario):
+        return set(scenario["services"])
     return names_in(scenario.get("observed_symptoms") or []) | {
         scenario["target_entity"]
     }
@@ -566,7 +604,20 @@ def _build_single_llm_prompt(
 ) -> Tuple[str, str]:
     """Same task the real ConsensusEngine performs (produce title/summary/
     cause from telemetry), but as one direct call with no specialist
-    agents in between — this is the isolated variable for the control."""
+    agents in between — this is the isolated variable for the control.
+
+    For a whole-system incident the task and answer format are word for word
+    those of the main agent."""
+    if is_system_scenario(scenario):
+        parts = [
+            "You are investigating an incident.",
+            briefing(scenario),
+            f"Evidence:\n{retrieval_text}" if retrieval_text else "",
+            answer_format(),
+        ]
+        return "\n\n".join(filter(None, parts)), (
+            "You are an expert incident investigator. You output strictly JSON."
+        )
     evidence_section = (
         f"\n\nRetrieved evidence:\n{retrieval_text}" if retrieval_text else ""
     )
@@ -576,7 +627,7 @@ def _build_single_llm_prompt(
         f"{evidence_section}\n\n"
         f"Determine the root cause. Your response MUST be a JSON object "
         f"with fields:\n"
-        f"- 'title': A short title (e.g. 'OOM Killed on billing-service').\n"
+        f"- 'title': A short title.\n"
         f"- 'summary': A high-level description of impact.\n"
         f"- 'cause': A detailed explanation of the root cause.\n"
     )
@@ -625,13 +676,21 @@ def _generate_one_llm_only_sample(
                 }
             )
         if llm_res and all(k in llm_res for k in ("title", "summary", "cause")):
-            return {
+            generation = {
                 "title": str(llm_res["title"]),
                 "summary": str(llm_res["summary"]),
                 "cause": str(llm_res["cause"]),
                 "generation_source": "llm",
             }
-        last_error = "call_llm returned None or an incomplete response"
+            if not is_system_scenario(scenario):
+                return generation
+            try:
+                diagnosis = read_diagnosis(llm_res, scenario["services"])
+                return {**generation, "diagnosis": diagnosis}
+            except InvalidDiagnosis as exc:
+                last_error = f"the diagnosis has the wrong form: {exc}"
+        else:
+            last_error = "call_llm returned None or an incomplete response"
         logger.warning(
             "Single-LLM sample attempt %d/%d failed for scenario '%s': %s",
             attempt,
@@ -690,7 +749,8 @@ def generate_and_score_single_llm(
 
     retrieval_text should come from whatever context condition the real
     5-agent baseline being compared against used (format
-    it with evaluation.extract_text_from_results) — otherwise a
+    it with evaluation.extract_text_from_results, or for a whole-system incident
+    join diagnosis.evidence_lines, which is what the agents get) — otherwise a
     difference in input evidence, not architecture, would explain any gap.
     """
     if n_samples < 2:
@@ -727,6 +787,7 @@ def generate_and_score_single_llm(
         "unsupported_claim_rate": round(unsupported / total, 3) if total else None,
         "claim_count": total,
         "claims": scored_claims,
+        "extracted_claims": primary_claims,
         "n_samples": n_samples,
         "temperature": temperature,
         "generations": generations,

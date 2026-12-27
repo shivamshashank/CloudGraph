@@ -1,0 +1,43 @@
+{
+  "stand_in": false,
+  "runs_missing": 0,
+  "failed_attempts": 0,
+  "models_seen": [
+    "deepseek-flash"
+  ],
+  "fingerprints_seen": [
+    "73542ed2c8053d571c85d712aa4ac397"
+  ],
+  "total_cost": 0.0183,
+  "conditions": {
+    "hybrid": {
+      "incidents": 2,
+      "right_service": 0.5,
+      "right_fault_type": 0.0,
+      "path_found": 0.803,
+      "path_correct": 0.679,
+      "claims_when_right": {
+        "runs": 1,
+        "supported": 0.286,
+        "contradicted": 0.0,
+        "not_enough_evidence": 0.714,
+        "not_repeated": 0.429
+      },
+      "claims_when_wrong": {
+        "runs": 1,
+        "supported": 0.043,
+        "contradicted": 0.0,
+        "not_enough_evidence": 0.957,
+        "not_repeated": 0.609
+      },
+      "cost_per_incident": 0.0092,
+      "tokens_per_incident": 54372,
+      "calls_per_incident": 21.0
+    }
+  },
+  "right_service_comparisons": {},
+  "baselines_right_service": {
+    "most worsened service": 1.0,
+    "symptom service": 0.0
+  }
+}

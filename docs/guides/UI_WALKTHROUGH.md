@@ -292,9 +292,9 @@ Two independent panels: a retrieval comparison, and an evidence fetch.
 
 ![LLM Settings form](images/ui/11-llm-settings-form.png)
 
-- **LLM Provider** — three options: `openai` (OpenAI GPT models), `gemini`
+- **LLM Provider** — four options: `openai` (OpenAI GPT models), `gemini`
   (Google Gemini via its v1beta OpenAI-compatible endpoint), `meta` (Meta Llama
-  API).
+  API), `deepseek` (DeepSeek).
 - **API Key** — a password field. Helper text: *"Credentials are stored in
   CloudGraph's database and used server-side to call your provider."*
 - **Model Name** — free text and **required**; the exact model string passed to

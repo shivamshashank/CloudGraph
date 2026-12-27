@@ -35,8 +35,15 @@ def scenario_incident_time(scenario: Dict[str, Any]) -> int:
     disagree the recency term degenerates — identical values make it a
     constant (no discriminative power at all), and a wall-clock reference
     against seeded timestamps drives every candidate to zero.
+
+    Whole-system scenarios hold evidence from after the fault, so they are
+    dated to the end of it, when someone would start investigating.
     """
-    return int(scenario.get("inject_time") or DEFAULT_INCIDENT_TIME)
+    return int(
+        scenario.get("investigated_at")
+        or scenario.get("inject_time")
+        or DEFAULT_INCIDENT_TIME
+    )
 
 
 def load_scenarios() -> List[Dict[str, Any]]:

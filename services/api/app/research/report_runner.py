@@ -50,6 +50,7 @@ from app.demo.seeding import (
     seed_scenario_data,
     teardown_benchmark_data,
 )
+from app.demo.system_seeding import is_system_scenario
 from app.research.evaluation import (
     retrieval_detail_for_scenario,
     run_hybrid_search,
@@ -57,6 +58,7 @@ from app.research.evaluation import (
 )
 from app.research.gpcs import ClaimScoringError, GraphProvenanceClaimScorer
 from app.research.llm_settings import load_stored_llm_settings
+from app.retrieval.incident_evidence import hybrid_evidence, search_evidence
 from app.services.graphrag_search import graphrag_search
 from app.research.self_consistency import (
     SelfConsistencyUnavailableError,
@@ -204,6 +206,9 @@ def _retrieval_results_for_condition(
 ) -> list[dict[str, Any]] | None:
     if condition == "none":
         return None
+    if is_system_scenario(scenario) and condition != "raw":
+        picks = {"search": search_evidence, "hybrid": hybrid_evidence}
+        return picks[condition](scenario)
     if condition == "raw":
         return run_raw_context_search(scenario["query"], scenario_id=scenario["id"])
     return run_hybrid_search(
