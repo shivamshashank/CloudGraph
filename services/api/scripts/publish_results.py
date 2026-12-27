@@ -1,6 +1,6 @@
 """Put the result of the final study on the results page of the UI.
 
-    publish_results.py --out experiment/final [--page services/ui/static/results.json]
+    publish_results.py --out experiment/results [--page services/ui/static/results.json]
 
 Copies numbers from summary.json and scores.csv and calculates nothing. It refuses a
 practice round, a rehearsal and an unfinished study, so the page can only ever show
@@ -16,9 +16,9 @@ from _bootstrap import REPO_ROOT
 
 from app.research.experiment_runner import CONDITIONS
 
-FINAL_SIZE = 100
+FINAL_SIZE = 120
 TRACES = (
-    "https://github.com/shivamshashank/CloudGraph/blob/main/experiment/final/traces/"
+    "https://github.com/shivamshashank/CloudGraph/blob/main/experiment/results/traces/"
 )
 
 
@@ -32,7 +32,9 @@ def collect(out: Path) -> dict:
         raise SystemExit(f"{summary['runs_missing']} runs are missing")
     size = len(settings["incidents"])
     if size != FINAL_SIZE or set(settings["conditions"]) != set(CONDITIONS):
-        raise SystemExit("this is not the final study: 100 incidents, all methods")
+        raise SystemExit(
+            f"this is not the final study: {FINAL_SIZE} incidents, all methods"
+        )
     incidents: dict[str, dict] = {}
     with (out / "scores.csv").open(newline="", encoding="utf-8") as file:
         for row in csv.DictReader(file):
@@ -48,7 +50,7 @@ def collect(out: Path) -> dict:
             incident["right_service"][row["condition"]] = float(row["right_service"])
     return {
         "model": settings["model"],
-        "started": settings["started"],
+        "started": settings["phases"][0]["started"],
         "total_cost": summary["total_cost"],
         "methods": {name: summary["conditions"][name] for name in CONDITIONS},
         "comparisons": summary["right_service_comparisons"],

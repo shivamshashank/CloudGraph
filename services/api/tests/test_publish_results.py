@@ -20,9 +20,9 @@ METHODS = ("none", "raw", "search", "hybrid", "single")
 
 
 def _study(folder, settings=None, summary=None):
-    names = [f"orca-{n}" for n in range(100)]
+    names = [f"orca-{n}" for n in range(120)]
     base = {"stand_in": False, "incidents": names, "conditions": list(METHODS)}
-    base |= {"model": "m", "started": "today", **(settings or {})}
+    base |= {"model": "m", "phases": [{"started": "today"}], **(settings or {})}
     result = {name: {"right_service": 0.5} for name in METHODS}
     total = {"stand_in": False, "runs_missing": 0, "total_cost": 3.2}
     total |= {"conditions": result, "right_service_comparisons": {"a": 1}}
@@ -39,7 +39,7 @@ def test_the_page_gets_the_saved_numbers(tmp_path):
     """Copied, not calculated."""
     _study(tmp_path)
     page = publisher.collect(tmp_path)
-    assert list(page["methods"]) == list(METHODS) and len(page["incidents"]) == 100
+    assert list(page["methods"]) == list(METHODS) and len(page["incidents"]) == 120
     assert page["methods"]["raw"] == {"right_service": 0.5}
     assert page["incidents"][0]["right_service"]["hybrid"] == pytest.approx(1 / 3)
 

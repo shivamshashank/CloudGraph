@@ -80,7 +80,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (reply.status === 404) {
         output.innerHTML = `
           <div class="empty-state">
-            <p>The final study of 100 incidents has not been run yet.</p>
+            <p>The study of 120 incidents is not finished yet.</p>
             <p>Its results will be shown here. No numbers are shown before that.</p>
           </div>`;
         return;

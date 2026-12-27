@@ -55,24 +55,25 @@ key. The comparison of hybrid against raw was chosen as the main one before the 
 - The agents get the symptom and a list of all services, never the faulty one. A test checks
   that no prompt contains the answer.
 - All methods draw on the same stored evidence.
-- The 100 incidents of the final study are picked by a fixed script and have never been shown to
+- The 120 incidents of the final study are picked by a fixed script and have never been shown to
   an LLM. Improvements are made on other incidents only.
-- Code, prompts and lists are frozen before the final run. The runner refuses to continue a run
-  if they change.
+- Code, prompts and the list are frozen before the first phase. The runner refuses to continue if
+  they change.
 - Every request and answer is saved, and the scores can be calculated again from them.
-- The final study is run once and reported whichever way it goes.
+- The study grows in six phases, and the result is shown after each. Its size was fixed
+  beforehand, and it is reported whichever way it goes.
 
 ## Where it stands
 
 Practice on 27 incidents is done, and the final study has not started. In practice, hybrid came
 close to raw at about half the cost. The graph showed no clear benefit over plain search, and
 the claim checks did not tell right from wrong diagnoses. The code was still changing, so these
-are hints and not results. The [practice notes](../experiment/practice/README.md) have the
-numbers.
+are hints and not results. The
+[experiment page](../experiment/README.md#what-happened-before-the-study) has the numbers.
 
 ## What it cannot show
 
 - One LLM was tested. Another may behave differently.
 - The three systems are demos, not production systems.
 - Part of the answer key was built from the same call data the agents can see.
-- With 100 incidents, a difference of a few points can stay hidden.
+- With 120 incidents, a difference of a few points can stay hidden.

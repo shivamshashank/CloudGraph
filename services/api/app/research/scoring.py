@@ -156,28 +156,33 @@ def _claim_shares(runs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def difference(left: dict[str, float], right: dict[str, float]) -> dict[str, Any]:
+    """Mean of left minus right, over the incidents that both have."""
+    gaps = [left[name] - right[name] for name in sorted(left.keys() & right.keys())]
+    if not gaps:
+        return {}
+    low, high = interval(gaps)
+    return {
+        "incidents": len(gaps),
+        "difference": round(fmean(gaps), 3),
+        "interval_95": [round(low, 3), round(high, 3)],
+    }
+
+
 def _compare(table: dict[str, dict[str, dict[str, Any]]]) -> dict[str, Any]:
     """Difference in "right service" for each fixed pair of conditions.
 
     Uses only the incidents that have both, and says how many those are.
     """
-    comparisons = {}
-    for title, left, right in COMPARISONS:
-        shared = sorted(table.get(left, {}).keys() & table.get(right, {}).keys())
-        if not shared:
-            continue
-        gaps = [
-            table[left][name]["scores"]["right_service"]
-            - table[right][name]["scores"]["right_service"]
-            for name in shared
-        ]
-        low, high = interval(gaps)
-        comparisons[title] = {
-            "incidents": len(shared),
-            "difference": round(fmean(gaps), 3),
-            "interval_95": [round(low, 3), round(high, 3)],
-        }
-    return comparisons
+    right = {
+        name: {i: run["scores"]["right_service"] for i, run in runs.items()}
+        for name, runs in table.items()
+    }
+    found = {
+        title: difference(right.get(one, {}), right.get(other, {}))
+        for title, one, other in COMPARISONS
+    }
+    return {title: result for title, result in found.items() if result}
 
 
 def summarise(

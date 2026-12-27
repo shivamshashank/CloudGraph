@@ -1,5 +1,6 @@
 """Tests for running and scoring the experiment: money, resuming and scores."""
 
+import json
 import contextlib
 import importlib.util
 import types
@@ -46,7 +47,10 @@ def _reply(usage=None, status=200):
 def _gateway(tmp_path):
     """A gateway without waiting times. Set .upstream to script the replies."""
     gateway = Gateway(
-        lambda _payload: _reply(), ModelSettings(), 1.0, tmp_path / "calls.jsonl"
+        lambda _payload: _reply(),
+        ModelSettings("deepseek-v4-pro"),
+        1.0,
+        tmp_path / "calls.jsonl",
     )
     gateway.retry_wait = 0
     with gateway:
@@ -140,7 +144,7 @@ def test_money_spent_before_a_restart_counts(gateway, tmp_path):
     path = tmp_path / "calls.jsonl"
     with path.open("a", encoding="utf-8") as file:
         file.write('{"cost": 0.5, "cut o')
-    again = Gateway(_reply, ModelSettings(), 1.0, path)
+    again = Gateway(_reply, ModelSettings("deepseek-v4-pro"), 1.0, path)
     assert again.spent == pytest.approx(gateway.spent, abs=1e-8) and again.spent > 0
     assert len(read_lines(path)) == 1
 
@@ -155,7 +159,9 @@ def test_every_call_is_recorded_without_the_key(monkeypatch, tmp_path):
         return types.SimpleNamespace(status_code=status, json=lambda: body)
 
     upstream = llm_gateway.deepseek("secret-key")
-    gateway = Gateway(upstream, ModelSettings(), 1.0, tmp_path / "calls.jsonl")
+    gateway = Gateway(
+        upstream, ModelSettings("deepseek-v4-pro"), 1.0, tmp_path / "calls.jsonl"
+    )
     gateway.label = {"incident": "orca-1", "condition": "raw"}
     monkeypatch.setattr(llm_gateway.requests, "post", _post)
     gateway.send(REQUEST)
@@ -170,6 +176,11 @@ def test_every_call_is_recorded_without_the_key(monkeypatch, tmp_path):
 
 
 # --- the provider ---------------------------------------------------------
+
+
+def test_the_cheap_model_is_the_default():
+    """A forgotten option must not cost several times more, or change the study."""
+    assert llm_gateway.ModelSettings().model == "deepseek-flash"
 
 
 def test_thinking_is_off_unless_asked_for():
@@ -353,12 +364,45 @@ def test_evidence_is_removed_even_if_the_isolation_check_fails(
     assert removed == [1, 2] and not attempts
 
 
-def test_other_settings_cannot_go_into_the_same_results(tmp_path):
-    """One table must come from one version of the code and prompts."""
-    runner.check_settings(tmp_path, {"code_sha256": "a", "model": "m"})
-    runner.check_settings(tmp_path, {"code_sha256": "a", "model": "m"})
-    with pytest.raises(runner.ExperimentStopped, match="another code_sha256"):
-        runner.check_settings(tmp_path, {"code_sha256": "b", "model": "m"})
+def _settings(names, **other):
+    evidence = {name: f"evidence of {name}" for name in names}
+    base = {"code_sha256": "a", "incidents": names, "evidence_sha256": evidence}
+    return {**base, "git_commit": "one", **other}
+
+
+def test_a_study_can_grow(tmp_path):
+    """New incidents go to the end. A commit in between changes nothing."""
+    runner.check_settings(tmp_path, _settings(["x"]))
+    runner.check_settings(tmp_path, _settings(["x"], git_commit="two"))
+    runner.check_settings(tmp_path, _settings(["x", "y"], git_commit="three"))
+    saved = json.loads((tmp_path / "settings.json").read_text())
+    assert saved["incidents"] == ["x", "y"] and set(saved["evidence_sha256"]) == {
+        "x",
+        "y",
+    }
+    phases = [(p["incidents"], p["git_commit"]) for p in saved["phases"]]
+    assert phases == [(1, "one"), (2, "three")]
+
+
+@pytest.mark.parametrize(
+    ("settings", "why"),
+    [
+        (_settings(["x", "y", "z"], code_sha256="b"), "code_sha256"),
+        (_settings(["y", "x", "z"]), "incidents"),
+        (_settings(["x"]), "incidents, evidence_sha256"),
+        (
+            _settings(["x", "y"], evidence_sha256={"x": "other", "y": ""}),
+            "evidence_sha256",
+        ),
+    ],
+)
+def test_nothing_else_may_change(tmp_path, settings, why):
+    """One table must come from one version of the code, prompts and evidence."""
+    runner.check_settings(tmp_path, _settings(["x", "y"]))
+    before = (tmp_path / "settings.json").read_text()
+    with pytest.raises(runner.ExperimentStopped, match=f"another {why}"):
+        runner.check_settings(tmp_path, settings)
+    assert (tmp_path / "settings.json").read_text() == before
 
 
 def test_the_runner_never_mentions_the_answers():

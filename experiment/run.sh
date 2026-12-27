@@ -2,7 +2,11 @@
 # Runs the experiment with its own Neo4j and Qdrant. Only Docker is needed.
 #
 #   ./run.sh <results folder> <incident list> <cap in dollars> [more options]
-#   ./run.sh rehearsal incidents/pilot-10.txt 1 --stand-in      (free, no real LLM)
+#   ./run.sh rehearsal incidents.txt 1 --first 3 --stand-in     (free, no real LLM)
+#   ./run.sh results incidents.txt 0.30 --first 3               (phase 1)
+#
+# With a larger --first, new incidents are added to the same folder. The cap is for
+# everything in the folder together, not for one phase.
 #
 # Run the same command again to carry on after a stop. The key is read from
 # DEEPSEEK_API_KEY in the .env file at the top of the repository.
@@ -24,7 +28,8 @@ commit=$(git -C "$root" rev-parse HEAD)
 [ -z "$(git -C "$root" status --porcelain)" ] || commit="$commit with changes"
 
 cleanup() {
-  docker rm -f "$name-neo4j" "$name-qdrant" "$name-image" >/dev/null 2>&1 || true
+  # -v: without it, every run leaves 0.5 GB of database files behind.
+  docker rm -f -v "$name-neo4j" "$name-qdrant" "$name-image" >/dev/null 2>&1 || true
   docker network rm "$name" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -38,7 +43,15 @@ docker network create "$name" >/dev/null
 docker run -d --name "$name-neo4j" --network "$name" -e NEO4J_AUTH=none \
   neo4j:5.18.0-community >/dev/null
 docker run -d --name "$name-qdrant" --network "$name" qdrant/qdrant:v1.18.2 >/dev/null
-until docker exec "$name-neo4j" cypher-shell "RETURN 1" >/dev/null 2>&1; do sleep 2; done
+tries=0
+until docker exec "$name-neo4j" cypher-shell "RETURN 1" >/dev/null 2>&1; do
+  tries=$((tries + 1))
+  if [ "$tries" -gt 60 ]; then
+    echo "STOPPED: Neo4j does not start. Is Docker's disk full? (docker system df)" >&2
+    exit 1
+  fi
+  sleep 2
+done
 
 in_container() {
   docker run --rm --network "$name" -w /tmp \
@@ -54,5 +67,7 @@ in_container run --data /exp/data --out "/exp/$out" --incidents "/exp/$list" \
 in_container score --data /exp/data --out "/exp/$out"
 script=write_traces.py
 in_container --data /exp/data --out "/exp/$out"
+script=write_result.py
+in_container --out "/exp/$out"
 script=run_experiment.py
 in_container pack --data /exp/data --out "/exp/$out"

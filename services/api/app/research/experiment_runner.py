@@ -199,22 +199,41 @@ def code_fingerprint() -> str:
 def check_settings(folder: Path, settings: dict[str, Any]) -> None:
     """Save the settings, or refuse to go on with other ones.
 
-    Results made with different code, prompts, incidents or settings must not end
-    up in one table.
+    Results made with different code, prompts or settings must not end up in one
+    table. Only new incidents may be added, after the ones that are there. Each time
+    that happens is a phase.
     """
     path = folder / "settings.json"
-    if not path.exists():
-        started = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        text = json.dumps({**settings, "started": started}, indent=2)
-        path.write_text(text + "\n", encoding="utf-8")
-        return
-    saved = json.loads(path.read_text(encoding="utf-8"))
-    changed = [name for name, value in settings.items() if saved.get(name) != value]
-    if changed:
-        raise ExperimentStopped(
-            f"{folder} was started with another {', '.join(changed)}. "
-            "Use a new results folder."
-        )
+    settings = dict(settings)
+    phase = {
+        "incidents": len(settings["incidents"]),
+        "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        # Not compared: saving a result makes a new commit. code_sha256 is.
+        "git_commit": settings.pop("git_commit"),
+    }
+    if path.exists():
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        before = saved["incidents"]
+        same = {
+            **settings,
+            "incidents": settings["incidents"][: len(before)],
+            "evidence_sha256": {
+                name: settings["evidence_sha256"].get(name) for name in before
+            },
+        }
+        changed = [name for name, value in same.items() if saved.get(name) != value]
+        if changed:
+            raise ExperimentStopped(
+                f"{folder} was started with another {', '.join(changed)}. "
+                "Use a new results folder."
+            )
+        if len(before) == phase["incidents"]:
+            return
+        phases = [*saved["phases"], phase]
+    else:
+        phases = [phase]
+    text = json.dumps({**settings, "phases": phases}, indent=2)
+    path.write_text(text + "\n", encoding="utf-8")
 
 
 def wait_for_low_price() -> None:

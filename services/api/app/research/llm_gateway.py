@@ -41,7 +41,8 @@ _BUSY = {429, 500, 502, 503, 504}
 class ModelSettings:
     """What every call of a run has in common."""
 
-    model: str = "deepseek-v4-pro"
+    # The model of the study. The other one costs several times more.
+    model: str = "deepseek-flash"
     # "off" or an effort. DeepSeek ignores the temperature when thinking is on.
     thinking: str = "off"
     max_tokens: int = 8192

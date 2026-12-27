@@ -1,11 +1,10 @@
 """Pick the incidents of the experiment by a fixed rule.
 
-    pick_incidents.py --data D --split split.json --out incidents
+    pick_incidents.py --data D --split split.json --used used_in_practice.txt \\
+        --out incidents.txt
 
-Writes trial.txt (one per system), study.txt and, if asked, practice-02.txt and on.
-No LLM result plays any part, and
-the same data always gives the same lists. The rule reads the answers, to spread the
-incidents over fault types, but prints only totals.
+No LLM result plays any part, and the same data always gives the same list. The rule
+reads the answers, to spread the incidents over fault types, but prints only totals.
 """
 
 import argparse
@@ -21,6 +20,8 @@ from app.research.scoring import true_faults
 
 # Fixed before the first pick. The old name stays: another one would change every list.
 SEED = "cloudgraph-experiment-4"
+# OpenTelemetry Demo has no more that were never used.
+SIZES = {"hs": 50, "otel-demo": 20, "ts": 50}
 
 
 def why_not(scenario: dict, answer: dict) -> str | None:
@@ -70,44 +71,21 @@ def in_order(answers: dict[str, dict]) -> list[str]:
     return order
 
 
-def pick(
-    answers: dict[str, dict], per_system: int
-) -> tuple[list[str], list[str], dict[str, int]]:
-    """The trial, the study, and how many incidents each system has left over.
+def pick(answers: dict[str, dict], sizes: dict[str, int], used: set[str]) -> list[str]:
+    """The study, without the incidents that were used in practice.
 
-    The systems take turns in the study, so a study that stops early is balanced.
+    The systems take turns, so every phase of the study is as balanced as it can be.
     """
     systems = collections.defaultdict(dict)
     for name, answer in answers.items():
         systems[answer["system"]][name] = answer
-    orders = {system: in_order(group) for system, group in sorted(systems.items())}
-    trial = [order[0] for order in orders.values()]
-    rows = itertools.zip_longest(*(o[1 : per_system + 1] for o in orders.values()))
-    study = [name for row in rows for name in row if name]
-    left = {s: max(0, len(order) - 1 - per_system) for s, order in orders.items()}
-    return trial, study, left
-
-
-def practice(
-    answers: dict[str, dict], per_system: int, rounds: int, size: int = 3
-) -> list[list[str]]:
-    """Rounds of incidents that are in neither the trial nor the study.
-
-    One per system while they last, then from the system with the most left.
-    """
-    systems = collections.defaultdict(dict)
-    for name, answer in answers.items():
-        systems[answer["system"]][name] = answer
-    left = {
-        s: in_order(group)[1 + per_system :] for s, group in sorted(systems.items())
-    }
-    lists = []
-    for _ in range(rounds):
-        chosen = [names.pop(0) for names in left.values() if names][:size]
-        while len(chosen) < size and any(left.values()):
-            chosen.append(max(left.values(), key=len).pop(0))
-        lists.append(chosen)
-    return lists
+    chosen = []
+    for system, size in sorted(sizes.items()):
+        unseen = [name for name in in_order(systems[system]) if name not in used]
+        if len(unseen) < size:
+            raise SystemExit(f"{system} has only {len(unseen)} unused incidents")
+        chosen.append(unseen[:size])
+    return [name for row in itertools.zip_longest(*chosen) for name in row if name]
 
 
 def read_usable(data: Path, split: dict[str, str]) -> tuple[dict, collections.Counter]:
@@ -129,41 +107,30 @@ def read_usable(data: Path, split: dict[str, str]) -> tuple[dict, collections.Co
     return usable, refused
 
 
-def show(title: str, answers: list[dict]) -> None:
-    """Print how many incidents there are per system and fault type."""
-    print(f"{title}: {len(answers)} incidents")
-    count = collections.Counter(
-        (answer["system"], " and ".join(sorted({k for _, k in true_faults(answer)})))
-        for answer in answers
-    )
-    for (system, kinds), number in sorted(count.items()):
-        print(f"  {system:10} {number:3}  {kinds}")
-
-
 def main() -> None:
-    """Read the incidents, pick, and write the lists."""
+    """Read the incidents, pick, and write the list."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--split", type=Path, required=True)
+    parser.add_argument("--used", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--per-system", type=int, default=20)
-    parser.add_argument("--practice-rounds", type=int, default=0)
     args = parser.parse_args()
 
     split = json.loads(args.split.read_text(encoding="utf-8"))
     usable, refused = read_usable(args.data, split)
-    trial, study, left = pick(usable, args.per_system)
-    args.out.mkdir(parents=True, exist_ok=True)
-    for title, names in (("trial", trial), ("study", study)):
-        (args.out / f"{title}.txt").write_text("\n".join(names) + "\n", "utf-8")
-        show(title, [usable[name] for name in names])
-    print(f"left over: {left}")
-    # The trial is round 1.
-    lists = practice(usable, args.per_system, args.practice_rounds)
-    for number, names in enumerate(lists, start=2):
-        (args.out / f"practice-{number:02}.txt").write_text(
-            "\n".join(names) + "\n", "utf-8"
+    used = set(args.used.read_text(encoding="utf-8").split())
+    study = pick(usable, SIZES, used)
+    args.out.write_text("\n".join(study) + "\n", encoding="utf-8")
+    print(f"{len(study)} incidents")
+    count = collections.Counter(
+        (
+            usable[n]["system"],
+            " and ".join(sorted({k for _, k in true_faults(usable[n])})),
         )
+        for n in study
+    )
+    for (system, kinds), number in sorted(count.items()):
+        print(f"  {system:10} {number:3}  {kinds}")
     for (system, reason), number in sorted(refused.items()):
         print(f"not used: {system:10} {number:3}  {reason}")
 

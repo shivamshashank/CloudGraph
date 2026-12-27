@@ -75,18 +75,18 @@ flowchart LR
 
 ### Status and results
 
-**The final study of 100 incidents has not been run yet, so there is no result to report.**
-Its table will be here, whichever way it goes.
+**The study of 120 incidents has not started yet, so there is no result to report.** It grows in
+six phases, from 3 incidents to 120. The final table will be here, whichever way it goes.
 
 Practice on 27 other incidents is finished. It was used to find and fix problems, and the
-code changed along the way, so its numbers are not a result. They are in
-[experiment/practice](experiment/practice/README.md).
+code changed along the way, so its numbers are not a result. They are described in
+[experiment/README.md](experiment/README.md#what-happened-before-the-study).
 
 | Read | For |
 |---|---|
 | [experiment/README.md](experiment/README.md) | Data, methods, scores and how to run it |
-| [EXPERIMENT_CHECKLIST.md](EXPERIMENT_CHECKLIST.md) | What is done and what comes next |
-| [A full trace](experiment/practice/round-08-flash/traces/README.md) | Every LLM request and answer of an incident |
+| [experiment/checklist.md](experiment/checklist.md) | What is done and what comes next |
+| [Full traces from practice](https://github.com/shivamshashank/CloudGraph/tree/practice-rounds/experiment/practice/round-08-flash/traces/README.md) | Every LLM request and answer of an incident |
 
 ### Earlier versions
 
@@ -104,7 +104,7 @@ You need Docker, and the dataset converted as described in
 [experiment/README.md](experiment/README.md). A free rehearsal with a stand-in LLM:
 
 ```bash
-experiment/run.sh rehearsal incidents/pilot-10.txt 1 --stand-in
+experiment/run.sh rehearsal incidents.txt 1 --first 3 --stand-in
 ```
 
 Check that all saved scores and traces follow from the saved LLM calls, without calling an LLM:
@@ -155,7 +155,7 @@ The specialists work side by side and do not talk to each other. More in
 ## Repository
 
 ```text
-experiment/              The experiment: incident lists, practice rounds, runner
+experiment/              The experiment: the 120 incidents, runner and results
 services/api/            FastAPI: ingestion, retrieval, claim checks, experiment code
 services/investigation-engine/   The five specialist agents
 services/agent-orchestrator/     The main agent

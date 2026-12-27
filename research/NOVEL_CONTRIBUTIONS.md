@@ -4,7 +4,7 @@ Each point says what would have to be true. The conditions were written before t
 
 | | Contribution | Needs | Today |
 |---|---|---|---|
-| 1 | A fair test of graph evidence for LLM diagnosis, with the graph as the only difference | Hybrid and search differ in nothing else. All 100 incidents run once | Built, not run |
+| 1 | A fair test of graph evidence for LLM diagnosis, with the graph as the only difference | Hybrid and search differ in nothing else. All 120 incidents run once | Built, not run |
 | 2 | How much evidence agents need | Accuracy and cost of raw, search and hybrid side by side | Built, not run |
 | 3 | Whether a team of agents is worth its cost | Same evidence for the team and for one LLM, cost reported | Built, not run |
 | 4 | What checking claims can and cannot do | False copies rejected, and verdicts compared between right and wrong diagnoses | First half done on practice data |

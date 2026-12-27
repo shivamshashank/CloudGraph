@@ -12,6 +12,7 @@ import argparse
 import collections
 import csv
 import hashlib
+import importlib.metadata
 import json
 import logging
 import os
@@ -50,9 +51,17 @@ def load_incidents(data: Path, wanted: list[str]) -> list[dict]:
     ]
 
 
+def _hash(scenario: dict) -> str:
+    return hashlib.sha256(json.dumps(scenario, sort_keys=True).encode()).hexdigest()
+
+
 def run(args) -> int:
     """Run what is missing."""
     names = args.incidents.read_text(encoding="utf-8").split()
+    if args.first:
+        if args.first > len(names):
+            raise SystemExit(f"the list has only {len(names)} incidents")
+        names = names[: args.first]
     scenarios = load_incidents(args.data, names)
     key = os.environ.get("DEEPSEEK_API_KEY", "")
     if not args.stand_in and not key:
@@ -64,7 +73,6 @@ def run(args) -> int:
         "temperature": args.temperature,
         "conditions": args.conditions,
     }
-    evidence = json.dumps(scenarios, sort_keys=True).encode()
     try:
         check_settings(
             args.out,
@@ -73,7 +81,8 @@ def run(args) -> int:
                 **options,
                 "stand_in": args.stand_in,
                 "incidents": names,
-                "incidents_sha256": hashlib.sha256(evidence).hexdigest(),
+                "evidence_sha256": {s["id"]: _hash(s) for s in scenarios},
+                "versions": {p: importlib.metadata.version(p) for p in _PACKAGES},
                 "code_sha256": code_fingerprint(),
                 "git_commit": os.environ.get("CLOUDGRAPH_GIT_COMMIT", "unknown"),
                 "prices": PRICES[args.model],
@@ -173,6 +182,7 @@ def main() -> int:
         if name != "run":
             continue
         command.add_argument("--incidents", type=Path, required=True)
+        command.add_argument("--first", type=int, help="only this many of the list")
         command.add_argument("--cap", type=float, required=True, help="dollars")
         command.add_argument("--stand-in", action="store_true", help="no real LLM")
         command.add_argument("--allow-peak", action="store_true")
@@ -194,6 +204,8 @@ def main() -> int:
 
 
 _MODEL = ModelSettings()
+# They decide which evidence is found. The image does not pin all of them.
+_PACKAGES = ("sentence-transformers", "tokenizers", "torch", "transformers", "numpy")
 
 if __name__ == "__main__":
     sys.exit(main())

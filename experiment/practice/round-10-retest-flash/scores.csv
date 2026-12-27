@@ -1,3 +1,0 @@
-incident,system,faults,condition,right_service,right_fault_type,path_found,path_correct,cost,tokens,calls
-orca-3a70c091,ts,network_cut,hybrid,1.0,0.0,0.6060606060606061,0.8571428571428571,0.00935179,56349,21
-orca-03ab8dcf,ts,request_delay,hybrid,0.0,0.0,1.0,0.5,0.00899049,52394,21
