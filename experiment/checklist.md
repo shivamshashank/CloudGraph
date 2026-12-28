@@ -1,6 +1,7 @@
 # Checklist: one study of 120 incidents, in 6 phases
 
-Written 27 December 2026. **Parts A and B are done. Phase 1 has not started.**
+Written 27 December 2026. **Parts A and B and phase 1 are done.**
+The result so far is in [results/README.md](results/README.md).
 
 The study grows in one place. Phase 1 runs 3 incidents, phase 2 adds new ones until there are
 12, and so on until 120. After every phase you get the updated result, and nothing goes on until
@@ -91,8 +92,18 @@ experiment/
 
 ### Phases
 
-- [ ] **12. You say yes to phase 1.**
-- [ ] **13. Phase 1: 3 incidents.** All 3 pages are read completely.
+- [x] **12. You say yes to phase 1.**
+- [x] **13. Phase 1: 3 incidents.** Done on 28 December 2026: 15 of 15 runs, 227 calls, $0.10, no
+  failed call. All final answers and the specialists' findings were read, and no bug was found. Notes:
+  - 227 calls and not 225: two answers of "none" named no service, so they were asked again. That
+    is the normal rule.
+  - The fault type is almost never right (1 of 36 tries with evidence). Lost or slow network
+    traffic was mostly called a slow or delayed service.
+  - In `orca-da466dc0`, hybrid left out the 6,851 error lines about `ts-basic-service`. Search
+    showed them and blamed that service. Hybrid was right on the service, but without the
+    clearest evidence.
+  - In `orca-367a4960`, the dataset also has a harmless CPU fault in `geo`. It misled one LLM in
+    all 3 tries, and raw and hybrid in 1 of 3.
 - [ ] **14. You get result 1** and say yes to phase 2.
 - [ ] **15. Phase 2: 9 more, 12 in total.**
 - [ ] **16. You get result 2** and say yes to phase 3.

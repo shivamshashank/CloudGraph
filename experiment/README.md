@@ -1,8 +1,8 @@
 # The experiment: five agents on public incidents
 
-**Status, 27 December 2026: ready, not started.** The study has 120 incidents and grows in six
-phases: 3, 12, 24, 48, 84 and 120. After each one the result is updated in `results/`, which
-appears with the first phase. The steps are in [checklist.md](checklist.md).
+**Status: running.** The study has 120 incidents and grows in six phases: 3, 12, 24, 48, 84 and
+120. After each one [the result so far](results/README.md) is updated. The steps, and which phase
+is done, are in [checklist.md](checklist.md).
 
 This is the only experiment in the repository. Earlier ones are in the Git tag
 `before-single-experiment`.

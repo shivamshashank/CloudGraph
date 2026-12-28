@@ -65,7 +65,8 @@ key. The comparison of hybrid against raw was chosen as the main one before the 
 
 ## Where it stands
 
-Practice on 27 incidents is done, and the final study has not started. In practice, hybrid came
+Practice on 27 incidents is done, and the final study is running. Its
+[result so far](../experiment/results/README.md) is only a preview. In practice, hybrid came
 close to raw at about half the cost. The graph showed no clear benefit over plain search, and
 the claim checks did not tell right from wrong diagnoses. The code was still changing, so these
 are hints and not results. The

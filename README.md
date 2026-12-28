@@ -75,8 +75,9 @@ flowchart LR
 
 ### Status and results
 
-**The study of 120 incidents has not started yet, so there is no result to report.** It grows in
-six phases, from 3 incidents to 120. The final table will be here, whichever way it goes.
+**The study of 120 incidents is running, so there is no final result yet.** It grows in six
+phases, from 3 incidents to 120. [The result so far](experiment/results/README.md) is a preview.
+The final table will be here, whichever way it goes.
 
 Practice on 27 other incidents is finished. It was used to find and fix problems, and the
 code changed along the way, so its numbers are not a result. They are described in

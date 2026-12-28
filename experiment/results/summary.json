@@ -1,0 +1,160 @@
+{
+  "stand_in": false,
+  "runs_missing": 0,
+  "failed_attempts": 0,
+  "models_seen": [
+    "deepseek-flash"
+  ],
+  "fingerprints_seen": [
+    "73542ed2c8053d571c85d712aa4ac397"
+  ],
+  "total_cost": 0.1004,
+  "conditions": {
+    "none": {
+      "incidents": 3,
+      "right_service": 0.0,
+      "right_fault_type": 0.0,
+      "path_found": 0.0,
+      "path_correct": 0.0,
+      "claims_when_right": {
+        "runs": 0
+      },
+      "claims_when_wrong": {
+        "runs": 3,
+        "supported": 0.0,
+        "contradicted": 0.0,
+        "not_enough_evidence": 1.0,
+        "not_repeated": 0.794
+      },
+      "cost_per_incident": 0.0017,
+      "tokens_per_incident": 6358,
+      "calls_per_incident": 6.7
+    },
+    "raw": {
+      "incidents": 3,
+      "right_service": 0.889,
+      "right_fault_type": 0.111,
+      "path_found": 0.556,
+      "path_correct": 0.833,
+      "claims_when_right": {
+        "runs": 2,
+        "supported": 0.182,
+        "contradicted": 0.0,
+        "not_enough_evidence": 0.818,
+        "not_repeated": 0.335
+      },
+      "claims_when_wrong": {
+        "runs": 1,
+        "supported": 0.435,
+        "contradicted": 0.0,
+        "not_enough_evidence": 0.565,
+        "not_repeated": 0.391
+      },
+      "cost_per_incident": 0.0136,
+      "tokens_per_incident": 131870,
+      "calls_per_incident": 21.0
+    },
+    "search": {
+      "incidents": 3,
+      "right_service": 0.556,
+      "right_fault_type": 0.0,
+      "path_found": 0.639,
+      "path_correct": 0.928,
+      "claims_when_right": {
+        "runs": 1,
+        "supported": 0.333,
+        "contradicted": 0.0,
+        "not_enough_evidence": 0.667,
+        "not_repeated": 0.444
+      },
+      "claims_when_wrong": {
+        "runs": 2,
+        "supported": 0.286,
+        "contradicted": 0.036,
+        "not_enough_evidence": 0.679,
+        "not_repeated": 0.607
+      },
+      "cost_per_incident": 0.008,
+      "tokens_per_incident": 48108,
+      "calls_per_incident": 21.0
+    },
+    "hybrid": {
+      "incidents": 3,
+      "right_service": 0.889,
+      "right_fault_type": 0.0,
+      "path_found": 0.5,
+      "path_correct": 0.733,
+      "claims_when_right": {
+        "runs": 2,
+        "supported": 0.381,
+        "contradicted": 0.0,
+        "not_enough_evidence": 0.619,
+        "not_repeated": 0.571
+      },
+      "claims_when_wrong": {
+        "runs": 1,
+        "supported": 0.15,
+        "contradicted": 0.0,
+        "not_enough_evidence": 0.85,
+        "not_repeated": 0.75
+      },
+      "cost_per_incident": 0.0078,
+      "tokens_per_incident": 47124,
+      "calls_per_incident": 21.0
+    },
+    "single": {
+      "incidents": 3,
+      "right_service": 0.667,
+      "right_fault_type": 0.0,
+      "path_found": 0.62,
+      "path_correct": 0.833,
+      "claims_when_right": {
+        "runs": 2,
+        "supported": 0.36,
+        "contradicted": 0.033,
+        "not_enough_evidence": 0.607,
+        "not_repeated": 0.48
+      },
+      "claims_when_wrong": {
+        "runs": 1,
+        "supported": 0.364,
+        "contradicted": 0.0,
+        "not_enough_evidence": 0.636,
+        "not_repeated": 0.273
+      },
+      "cost_per_incident": 0.0024,
+      "tokens_per_incident": 11020,
+      "calls_per_incident": 6.0
+    }
+  },
+  "right_service_comparisons": {
+    "main: hybrid against raw": {
+      "incidents": 3,
+      "difference": 0.0,
+      "interval_95": [
+        0.0,
+        0.0
+      ]
+    },
+    "the graph: hybrid against search": {
+      "incidents": 3,
+      "difference": 0.333,
+      "interval_95": [
+        0.0,
+        1.0
+      ]
+    },
+    "the team: hybrid against one LLM": {
+      "incidents": 3,
+      "difference": 0.222,
+      "interval_95": [
+        0.0,
+        0.667
+      ]
+    }
+  },
+  "baselines_right_service": {
+    "most worsened service": 0.667,
+    "symptom service": 0.0
+  }
+}

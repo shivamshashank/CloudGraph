@@ -1,0 +1,45 @@
+{
+  "model": "deepseek-flash",
+  "thinking": "off",
+  "max_tokens": 8192,
+  "samples": 3,
+  "temperature": 0.8,
+  "conditions": [
+    "none",
+    "raw",
+    "search",
+    "hybrid",
+    "single"
+  ],
+  "stand_in": false,
+  "incidents": [
+    "orca-367a4960",
+    "orca-bca9ba66",
+    "orca-da466dc0"
+  ],
+  "evidence_sha256": {
+    "orca-367a4960": "7f8e286aeefd0e70b2588ac5865028a731f85e874bd13da3415fcfeba2ff895d",
+    "orca-bca9ba66": "8cbad79eb27304402ef86a45f68a5343ce6da3c511879db256812e7898cb52f3",
+    "orca-da466dc0": "24ada254606b405175b919f097616e55d5d019ff2b085378b76be7573ce71b21"
+  },
+  "versions": {
+    "sentence-transformers": "5.6.0",
+    "tokenizers": "0.23.3",
+    "torch": "2.12.1+cpu",
+    "transformers": "5.27.1",
+    "numpy": "2.4.6"
+  },
+  "code_sha256": "8cfe9a5bf1b1bd65dd439cfcf9e9a368ddc99ed951d4e201c37f8555837d18b7",
+  "prices": {
+    "cached": 0.003,
+    "input": 0.15,
+    "output": 0.6
+  },
+  "phases": [
+    {
+      "incidents": 3,
+      "started": "2026-12-28T22:02:56+00:00",
+      "git_commit": "95ea07765033b52712010a8c11af398129bbb714"
+    }
+  ]
+}
