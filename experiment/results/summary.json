@@ -8,153 +8,153 @@
   "fingerprints_seen": [
     "73542ed2c8053d571c85d712aa4ac397"
   ],
-  "total_cost": 0.7982,
+  "total_cost": 1.5895,
   "conditions": {
     "none": {
-      "incidents": 24,
+      "incidents": 48,
       "right_service": 0.0,
       "right_fault_type": 0.0,
       "path_found": 0.005,
-      "path_correct": 0.028,
+      "path_correct": 0.024,
       "claims_when_right": {
         "runs": 0
       },
       "claims_when_wrong": {
-        "runs": 24,
+        "runs": 48,
         "supported": 0.0,
-        "contradicted": 0.0,
-        "not_enough_evidence": 1.0,
-        "not_repeated": 0.692
+        "contradicted": 0.002,
+        "not_enough_evidence": 0.998,
+        "not_repeated": 0.669
       },
-      "cost_per_incident": 0.0017,
-      "tokens_per_incident": 6039,
+      "cost_per_incident": 0.0016,
+      "tokens_per_incident": 5929,
       "calls_per_incident": 6.4
     },
     "raw": {
-      "incidents": 24,
-      "right_service": 0.847,
-      "right_fault_type": 0.486,
-      "path_found": 0.669,
-      "path_correct": 0.87,
+      "incidents": 48,
+      "right_service": 0.861,
+      "right_fault_type": 0.458,
+      "path_found": 0.694,
+      "path_correct": 0.907,
       "claims_when_right": {
-        "runs": 21,
-        "supported": 0.3,
-        "contradicted": 0.002,
-        "not_enough_evidence": 0.698,
-        "not_repeated": 0.441
+        "runs": 42,
+        "supported": 0.268,
+        "contradicted": 0.001,
+        "not_enough_evidence": 0.731,
+        "not_repeated": 0.461
       },
       "claims_when_wrong": {
-        "runs": 3,
-        "supported": 0.337,
+        "runs": 6,
+        "supported": 0.305,
         "contradicted": 0.0,
-        "not_enough_evidence": 0.663,
-        "not_repeated": 0.275
+        "not_enough_evidence": 0.695,
+        "not_repeated": 0.353
       },
-      "cost_per_incident": 0.0134,
-      "tokens_per_incident": 140153,
+      "cost_per_incident": 0.0132,
+      "tokens_per_incident": 137268,
       "calls_per_incident": 21.0
     },
     "search": {
-      "incidents": 24,
-      "right_service": 0.833,
-      "right_fault_type": 0.278,
-      "path_found": 0.683,
-      "path_correct": 0.874,
+      "incidents": 48,
+      "right_service": 0.826,
+      "right_fault_type": 0.368,
+      "path_found": 0.699,
+      "path_correct": 0.915,
       "claims_when_right": {
-        "runs": 19,
-        "supported": 0.26,
-        "contradicted": 0.0,
-        "not_enough_evidence": 0.74,
-        "not_repeated": 0.493
+        "runs": 39,
+        "supported": 0.286,
+        "contradicted": 0.004,
+        "not_enough_evidence": 0.709,
+        "not_repeated": 0.484
       },
       "claims_when_wrong": {
-        "runs": 5,
-        "supported": 0.351,
-        "contradicted": 0.014,
-        "not_enough_evidence": 0.635,
-        "not_repeated": 0.542
+        "runs": 9,
+        "supported": 0.306,
+        "contradicted": 0.008,
+        "not_enough_evidence": 0.686,
+        "not_repeated": 0.587
       },
-      "cost_per_incident": 0.0079,
-      "tokens_per_incident": 48483,
+      "cost_per_incident": 0.008,
+      "tokens_per_incident": 48562,
       "calls_per_incident": 21.0
     },
     "hybrid": {
-      "incidents": 24,
-      "right_service": 0.931,
-      "right_fault_type": 0.375,
-      "path_found": 0.605,
-      "path_correct": 0.855,
+      "incidents": 48,
+      "right_service": 0.882,
+      "right_fault_type": 0.382,
+      "path_found": 0.637,
+      "path_correct": 0.871,
       "claims_when_right": {
-        "runs": 22,
-        "supported": 0.287,
+        "runs": 42,
+        "supported": 0.289,
         "contradicted": 0.0,
-        "not_enough_evidence": 0.713,
-        "not_repeated": 0.51
+        "not_enough_evidence": 0.711,
+        "not_repeated": 0.481
       },
       "claims_when_wrong": {
-        "runs": 2,
-        "supported": 0.2,
+        "runs": 6,
+        "supported": 0.274,
         "contradicted": 0.0,
-        "not_enough_evidence": 0.8,
-        "not_repeated": 0.75
+        "not_enough_evidence": 0.726,
+        "not_repeated": 0.536
       },
       "cost_per_incident": 0.008,
-      "tokens_per_incident": 48742,
+      "tokens_per_incident": 48727,
       "calls_per_incident": 21.0
     },
     "single": {
-      "incidents": 24,
-      "right_service": 0.861,
-      "right_fault_type": 0.264,
-      "path_found": 0.632,
-      "path_correct": 0.853,
+      "incidents": 48,
+      "right_service": 0.826,
+      "right_fault_type": 0.347,
+      "path_found": 0.642,
+      "path_correct": 0.886,
       "claims_when_right": {
-        "runs": 22,
-        "supported": 0.268,
-        "contradicted": 0.007,
-        "not_enough_evidence": 0.725,
-        "not_repeated": 0.455
+        "runs": 40,
+        "supported": 0.261,
+        "contradicted": 0.006,
+        "not_enough_evidence": 0.734,
+        "not_repeated": 0.471
       },
       "claims_when_wrong": {
-        "runs": 2,
-        "supported": 0.307,
-        "contradicted": 0.031,
-        "not_enough_evidence": 0.662,
-        "not_repeated": 0.48
+        "runs": 8,
+        "supported": 0.232,
+        "contradicted": 0.026,
+        "not_enough_evidence": 0.741,
+        "not_repeated": 0.453
       },
       "cost_per_incident": 0.0023,
-      "tokens_per_incident": 11056,
+      "tokens_per_incident": 11149,
       "calls_per_incident": 6.0
     }
   },
   "right_service_comparisons": {
     "main: hybrid against raw": {
-      "incidents": 24,
-      "difference": 0.083,
+      "incidents": 48,
+      "difference": 0.021,
       "interval_95": [
-        -0.028,
-        0.222
+        -0.069,
+        0.111
       ]
     },
     "the graph: hybrid against search": {
-      "incidents": 24,
-      "difference": 0.097,
+      "incidents": 48,
+      "difference": 0.056,
       "interval_95": [
         -0.056,
-        0.264
+        0.167
       ]
     },
     "the team: hybrid against one LLM": {
-      "incidents": 24,
-      "difference": 0.069,
+      "incidents": 48,
+      "difference": 0.056,
       "interval_95": [
-        -0.042,
-        0.194
+        -0.021,
+        0.139
       ]
     }
   },
   "baselines_right_service": {
-    "most worsened service": 0.542,
+    "most worsened service": 0.458,
     "symptom service": 0.0
   }
 }

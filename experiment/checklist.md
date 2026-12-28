@@ -1,6 +1,6 @@
 # Checklist: one study of 120 incidents, in 6 phases
 
-Written 27 December 2026. **Parts A and B and phases 1 to 3 are done.**
+Written 27 December 2026. **Parts A and B and phases 1 to 4 are done.**
 The result so far is in [results/README.md](results/README.md).
 
 The study grows in one place. Phase 1 runs 3 incidents, phase 2 adds new ones until there are
@@ -128,8 +128,21 @@ experiment/
   - Without stopped services, the fault type is right in 31% of the tries for raw, 17% for hybrid,
     7% for one LLM and 6% for search.
   - Hybrid shows 23 of the 90 error lines that raw has, and search shows 18.
-- [ ] **18. You get result 3** and say yes to phase 4.
-- [ ] **19. Phase 4: 24 more, 48 in total.**
+- [x] **18. You get result 3** and say yes to phase 4.
+- [x] **19. Phase 4: 24 more, 48 in total.** Done on 28 December 2026: 240 of 240 runs, 3,618
+  calls, $1.59 in total, no failed call. The first 24 pages did not change. The wrong answers were
+  read, and no bug was found. Notes:
+  - Hybrid's lead over raw fell from 8 to 2 points. It is better in 5 incidents, worse in 5 and
+    equal in 38.
+  - Where the graph helped: `orca-8930b20a` and `orca-5cd05f32`. Hybrid also showed the normal
+    readings of `quote`, so it did not blame it. Search did not show them and was wrong 6 of 6 times.
+  - Where hybrid hurt: `orca-e2e42bfa`. It left out the errors of `ts-basic-service` about the
+    stopped `ts-train-service`, two calls further on. Raw and search showed them and were right.
+  - `orca-011bdf7d` was wrong for almost everyone. The records show that `ts-train-service` could
+    not reach `mysql`, and the answer key says `mysql`.
+  - Most wrong tries name a service directly connected to the true one: 18 of raw's 20 and 14 of
+    hybrid's 17.
+  - Hybrid shows 56 of the 178 error lines that raw has, and search shows 41.
 - [ ] **20. You get result 4** and say yes to phase 5.
 - [ ] **21. Phase 5: 36 more, 84 in total.**
 - [ ] **22. You get result 5** and say yes to phase 6.
