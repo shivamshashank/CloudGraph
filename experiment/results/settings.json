@@ -15,12 +15,30 @@
   "incidents": [
     "orca-367a4960",
     "orca-bca9ba66",
-    "orca-da466dc0"
+    "orca-da466dc0",
+    "orca-13bbf0d3",
+    "orca-c24f4849",
+    "orca-7a285b75",
+    "orca-6fb90097",
+    "orca-88a76fed",
+    "orca-51d13a2a",
+    "orca-0ef9fd4a",
+    "orca-107955a1",
+    "orca-5301f36a"
   ],
   "evidence_sha256": {
     "orca-367a4960": "7f8e286aeefd0e70b2588ac5865028a731f85e874bd13da3415fcfeba2ff895d",
     "orca-bca9ba66": "8cbad79eb27304402ef86a45f68a5343ce6da3c511879db256812e7898cb52f3",
-    "orca-da466dc0": "24ada254606b405175b919f097616e55d5d019ff2b085378b76be7573ce71b21"
+    "orca-da466dc0": "24ada254606b405175b919f097616e55d5d019ff2b085378b76be7573ce71b21",
+    "orca-13bbf0d3": "9ae7f2a814e000c80d232749d3663b52b87e242ee3c0deae7e339c70c5d118cb",
+    "orca-c24f4849": "9c556ec64606eb5d090bf91cc460021761864acf4d766acb4b62ab674a5537ac",
+    "orca-7a285b75": "a2b653ab5777dd6b9aa3a8764e8e458f1f3546fa3daca0acc076b09c62ea6407",
+    "orca-6fb90097": "3f370fb292dbaa7217704a7f4e8f54d28ce04f8f9cbbe5f86cfbb910110cdc67",
+    "orca-88a76fed": "f9c2d6548b113ce3d6dc934f441c183b4950fe6424bef920111dd1e68b612412",
+    "orca-51d13a2a": "f658c783bb6f6ef6e2a9ca8a48518a8f4617bbcb62d630437cc1f221833ad346",
+    "orca-0ef9fd4a": "31bbd41deab9f5618b6aad435c6da8838a51f718dc08b139631cd956dc7facb0",
+    "orca-107955a1": "6a17dd4e8a2a99efb08691bc6b2007c4c40044ab2824454423394737b3d909e4",
+    "orca-5301f36a": "ddb66b8b56f7dc625029ed518e890eea734b12b1cc8928f7512ec74b4eaaefcf"
   },
   "versions": {
     "sentence-transformers": "5.6.0",
@@ -40,6 +58,11 @@
       "incidents": 3,
       "started": "2026-12-28T22:02:56+00:00",
       "git_commit": "95ea07765033b52712010a8c11af398129bbb714"
+    },
+    {
+      "incidents": 12,
+      "started": "2026-12-28T22:13:07+00:00",
+      "git_commit": "cf61752e0a0dcea42911f83b1bcfec5c737f1ae8"
     }
   ]
 }

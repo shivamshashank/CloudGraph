@@ -1,6 +1,6 @@
 # Checklist: one study of 120 incidents, in 6 phases
 
-Written 27 December 2026. **Parts A and B and phase 1 are done.**
+Written 27 December 2026. **Parts A and B and phases 1 and 2 are done.**
 The result so far is in [results/README.md](results/README.md).
 
 The study grows in one place. Phase 1 runs 3 incidents, phase 2 adds new ones until there are
@@ -104,8 +104,17 @@ experiment/
     clearest evidence.
   - In `orca-367a4960`, the dataset also has a harmless CPU fault in `geo`. It misled one LLM in
     all 3 tries, and raw and hybrid in 1 of 3.
-- [ ] **14. You get result 1** and say yes to phase 2.
-- [ ] **15. Phase 2: 9 more, 12 in total.**
+- [x] **14. You get result 1** and say yes to phase 2.
+- [x] **15. Phase 2: 9 more, 12 in total.** Done on 28 December 2026: 60 of 60 runs, 904 calls,
+  $0.40 in total, no failed call. The first 3 pages did not change. The wrong answers were read,
+  and no bug was found. Notes:
+  - Hybrid is 3 tries ahead of raw, and all 3 are one incident, `orca-6fb90097`. There the network
+    around `search` was cut. Raw showed the line "Failed to get nearby hotels from geo service"
+    and blamed `geo`. Search and hybrid did not show that line and were right.
+  - So a part of hybrid's score comes from error lines it does not show: 12 of the 52 that raw
+    has. Search shows 13. That can help or hurt. To be checked again on all 120.
+  - The fault type is right in 48 of 144 tries with evidence, and 36 of these are stopped
+    services. Network faults are mostly called slow code, code errors or delayed requests.
 - [ ] **16. You get result 2** and say yes to phase 3.
 - [ ] **17. Phase 3: 12 more, 24 in total.**
 - [ ] **18. You get result 3** and say yes to phase 4.
