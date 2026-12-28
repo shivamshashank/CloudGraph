@@ -1,6 +1,6 @@
 # Checklist: one study of 120 incidents, in 6 phases
 
-Written 27 December 2026. **Parts A and B and phases 1 and 2 are done.**
+Written 27 December 2026. **Parts A and B and phases 1 to 3 are done.**
 The result so far is in [results/README.md](results/README.md).
 
 The study grows in one place. Phase 1 runs 3 incidents, phase 2 adds new ones until there are
@@ -115,8 +115,19 @@ experiment/
     has. Search shows 13. That can help or hurt. To be checked again on all 120.
   - The fault type is right in 48 of 144 tries with evidence, and 36 of these are stopped
     services. Network faults are mostly called slow code, code errors or delayed requests.
-- [ ] **16. You get result 2** and say yes to phase 3.
-- [ ] **17. Phase 3: 12 more, 24 in total.**
+- [x] **16. You get result 2** and say yes to phase 3.
+- [x] **17. Phase 3: 12 more, 24 in total.** Done on 28 December 2026: 120 of 120 runs, 1,809
+  calls, $0.80 in total, no failed call. The first 12 pages did not change. The wrong answers were
+  read, and no bug was found. Notes:
+  - Most wrong answers name the other end of the broken connection: 9 of raw's 11 and 4 of
+    hybrid's 5. When A cannot reach B, the records often fit a fault at A as well as at B. The
+    answer key counts only the service where the fault was put in. This is a limit to report.
+  - Hybrid is ahead of raw in 3 incidents and behind in 2 (`orca-3cce322e`, `orca-58995fc9`).
+  - One LLM was wrong 3 of 3 times on `orca-240a08a4`, where hybrid was right 3 of 3 times with
+    the same evidence. It is the clearest case for the team so far.
+  - Without stopped services, the fault type is right in 31% of the tries for raw, 17% for hybrid,
+    7% for one LLM and 6% for search.
+  - Hybrid shows 23 of the 90 error lines that raw has, and search shows 18.
 - [ ] **18. You get result 3** and say yes to phase 4.
 - [ ] **19. Phase 4: 24 more, 48 in total.**
 - [ ] **20. You get result 4** and say yes to phase 5.

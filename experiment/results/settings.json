@@ -24,7 +24,19 @@
     "orca-51d13a2a",
     "orca-0ef9fd4a",
     "orca-107955a1",
-    "orca-5301f36a"
+    "orca-5301f36a",
+    "orca-8eaa4e15",
+    "orca-3cce322e",
+    "orca-2c6f0647",
+    "orca-0202150c",
+    "orca-240a08a4",
+    "orca-de1bfdbc",
+    "orca-403f540a",
+    "orca-58995fc9",
+    "orca-717bfac7",
+    "orca-159a5fc3",
+    "orca-9632b395",
+    "orca-86bbefab"
   ],
   "evidence_sha256": {
     "orca-367a4960": "7f8e286aeefd0e70b2588ac5865028a731f85e874bd13da3415fcfeba2ff895d",
@@ -38,7 +50,19 @@
     "orca-51d13a2a": "f658c783bb6f6ef6e2a9ca8a48518a8f4617bbcb62d630437cc1f221833ad346",
     "orca-0ef9fd4a": "31bbd41deab9f5618b6aad435c6da8838a51f718dc08b139631cd956dc7facb0",
     "orca-107955a1": "6a17dd4e8a2a99efb08691bc6b2007c4c40044ab2824454423394737b3d909e4",
-    "orca-5301f36a": "ddb66b8b56f7dc625029ed518e890eea734b12b1cc8928f7512ec74b4eaaefcf"
+    "orca-5301f36a": "ddb66b8b56f7dc625029ed518e890eea734b12b1cc8928f7512ec74b4eaaefcf",
+    "orca-8eaa4e15": "423af30f5b4c07518f8294f88cdd98ca9ae9c093d8880730ecff244c6f02162a",
+    "orca-3cce322e": "34df8c6b100ca6df846794b60448558e9c22885c64040722e99a39eee8a5a5d4",
+    "orca-2c6f0647": "7dfa99beb86a2533eeff1daa386c41dcc1beda8ae43ff4fc80ab7b37600a0e72",
+    "orca-0202150c": "de0d68753404fe1cbc7461971c14558a0d819d594f8996c5d75a54238501ee7d",
+    "orca-240a08a4": "63f002e5fb908f51e5f27601ac90965c9515d9d305daacdf3269939fe6f264b6",
+    "orca-de1bfdbc": "85f7fa5202dcbd803760a7fc2a407ced37d7dd9d3aa9d0975a276ad1f58d32ba",
+    "orca-403f540a": "4a477a409572486182bd54b15821bc1751e2101535bbbd3549af3cb425f842d8",
+    "orca-58995fc9": "1d30439e077a50200924eaca46afdd910e2c881d5ddfe4972115e03c676b820a",
+    "orca-717bfac7": "70e9ef9d544b1efcc9ec7898f7a1e71a3b950ad53edef6dd8ef34ed6ba83d8bd",
+    "orca-159a5fc3": "65bdf61c96ccdd0dd2fe8a6d13e3f783aca63a64b8c0587c18e30fb3bb66afca",
+    "orca-9632b395": "af49a4b5b18f94215372d274cb37773e1f107dcb0fc18a330642fd329bc5b3a3",
+    "orca-86bbefab": "ec35c2d1f27b198dbc8f9feba159c0151297e5c0d2a7094514d7748d560dcebd"
   },
   "versions": {
     "sentence-transformers": "5.6.0",
@@ -63,6 +87,11 @@
       "incidents": 12,
       "started": "2026-12-28T22:13:07+00:00",
       "git_commit": "cf61752e0a0dcea42911f83b1bcfec5c737f1ae8"
+    },
+    {
+      "incidents": 24,
+      "started": "2026-12-28T22:34:22+00:00",
+      "git_commit": "60b1266e9883c4d7ad40c7c9cee507577f91aa21"
     }
   ]
 }
