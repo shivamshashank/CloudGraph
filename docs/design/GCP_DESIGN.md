@@ -1,105 +1,58 @@
-# Graph Confidence Propagation (GCP) Algorithm Design
+# Graph Confidence Propagation (GCP)
 
-The Graph Confidence Propagation (GCP) algorithm is a novel graph-neural-inspired propagation technique designed to calculate and propagate belief values across a Kubernetes topological dependency graph. It maps initial local telemetry anomaly confidences to a propagated belief
-score for each node.
+GCP gives the live app the confidence it shows next to a diagnosis. It starts from what the graph
+nodes near a pod say, and passes that on along the links. Code:
+[`gcp.py`](../../services/api/app/research/gcp.py).
 
-**These scores are not probabilities.** The edge weights are hand-set rather
-than fitted, and the output has never been checked against observed
-correctness rates, so a 0.8 does not mean "correct 80% of the time". Calling
-them probabilities would claim a calibration the implementation does not
-have. See the limitations section of the root `README.md` for the calibration work that would be
-required to earn that word.
+**The result is not a probability.** All values below were set by hand and never compared with how
+often a diagnosis is right. GCP is not part of the experiment.
 
-## 1. Mathematical Formulation
+## Starting values
 
-### 1.1 Initial Confidence Assignment
+| Node | Condition | Value |
+|---|---|---|
+| Log | Mentions out of memory or killed | 0.95 |
+| Log | Mentions an error, failure, refusal or timeout | 0.85 |
+| Log | Anything else | 0.50 |
+| Metric | Memory above 90 | 0.90 |
+| Metric | CPU above 80 | 0.85 |
+| Metric | Anything else | 0.40 |
+| Deployment | Failed, progressing or degraded | 0.80 |
+| Deployment | Anything else | 0.60 |
+| Commit | Always | 0.70 |
+| Other nodes | | 0 |
 
-Evidence/telemetry nodes are assigned an initial confidence $c_0(v) \in [0, 1]$:
+A node that already has a `confidence` keeps that as its starting value.
 
-* **Metric Anomaly Nodes**: $c_0(m) = 0.80$ (scaled by anomaly severity)
-* **Error Log Nodes**: $c_0(l) = 0.85$
-* **Security Threat Nodes**: $c_0(s) = 0.90$
-* **Deployment Rollout Nodes**: $c_0(d) = 0.75$
-* **Commit Regression Nodes**: $c_0(c) = 0.70$
-* Other structural nodes start with $c_0(v) = 0.00$.
-
-### 1.2 Edge Propagation & Path Decay
-
-Confidence propagates across directed/undirected relationships in the K8s topology. Every relationship has a configured edge weight $w(e) \in [0, 1]$:
-
-* `GENERATES` (Pod $\r->$ Metric/Log): $w = 0.95$
-* `BELONGS_TO` (Pod $\r->$ Service): $w = 0.80$
-* `CALLS` (Service $\r->$ Service): $w = 0.75$
-* `RUNS_ON` (Pod $\r->$ Node): $w = 0.60$
-* `MANAGES` (Deployment $\r->$ Pod): $w = 0.85$
-* `UPDATED_BY` / `TRIGGERED_BY` (Deployment $\r->$ Commit): $w = 0.90$
-
-When confidence propagates along a path $P = (v_0, v_1, \dots, v_k)$, it decays exponentially with the path length $k$ using a hop decay factor $\gamma \in [0, 1]$ (default $\gamma = 0.85$):
-$$c(P) = c_0(v_0) \times \left( \prod_{i=1}^{k} w(v_{i-1}, v_i) \right) \times \gamma^k$$
-
-### 1.3 Noisy-OR Aggregation
-
-If a node $u$ receives incoming propagated confidences from multiple independent paths $P_1, P_2, \dots, P_m$, they are aggregated using the Noisy-OR probabilistic gate:
-$$C(u) = 1 - \prod_{j=1}^{m} (1 - c(P_j))$$
-
-This ensures that multiple weak indicators recursively increase the likelihood of a node being the root cause of an incident.
-
----
-
-## 2. Pseudocode
+## Passing it on
 
 ```text
-Algorithm GraphConfidencePropagation:
-    Input: target_pod_name, max_depth, decay_factor (gamma)
-    Output: dict of node_id -> confidence_score
-
-    Initialize queue Q
-    Initialize map confidence_scores with 0.0 for all nodes
-    Initialize map path_confidences with empty list for all nodes
-
-    # Phase 1: Assign initial confidences to telemetry and evidence nodes
-    Find all telemetry/evidence nodes connected to target pod within max_depth
-    For each evidence node v:
-        c_val = assign_initial_confidence(v)
-        confidence_scores[v] = c_val
-        Q.push((v, c_val, 0)) # (node, current_confidence, depth)
-
-    # Phase 2: Breadth-First Propagation
-    While Q is not empty:
-        curr_node, curr_conf, curr_depth = Q.pop()
-
-        If curr_depth >= max_depth:
-            continue
-
-        For each neighbor u of curr_node:
-            edge_w = get_edge_weight(curr_node, u)
-            propagated_conf = curr_conf * edge_w * gamma
-
-            If propagated_conf > 0.01:
-                path_confidences[u].append(propagated_conf)
-                # Recalculate node confidence using Noisy-OR
-                old_conf = confidence_scores[u]
-                new_conf = 1.0 - Product(1.0 - p for p in path_confidences[u])
-                confidence_scores[u] = new_conf
-
-                # If new confidence significantly increases, propagate further
-                If new_conf - old_conf > 0.05:
-                    Q.push((u, propagated_conf, curr_depth + 1))
-
-    # Phase 3: Write-back results to Neo4j
-    For each node, score in confidence_scores:
-        write_property_to_node(node, "confidence", score)
-
-    Return confidence_scores
+passed on = confidence * weight of the link * 0.85
 ```
 
----
+| Link | Weight |
+|---|---|
+| `GENERATES` | 0.95 |
+| `UPDATED_BY`, `TRIGGERED_BY` | 0.90 |
+| `MANAGES` | 0.85 |
+| `BELONGS_TO` | 0.80 |
+| `CALLS` | 0.75 |
+| `RUNS_ON` | 0.60 |
+| Any other | 0.50 |
 
-## 3. Complexity Analysis
+It works in both directions and stops after three steps, or when a value is 0.01 or less.
 
-* **Space Complexity**: $O(V + E)$ to store graph traversals and path scores.
-* **Time Complexity**: $O(V \cdot b^d)$ where:
-  * $V$ is the number of nodes in the local subgraph.
-  * $b$ is the average branching factor of the topology.
-  * $d$ is the maximum propagation depth (`max_depth`).
-  Given that $d \le 3$ for Kubernetes microservices, the algorithm executes in sub-millisecond real-time latency.
+## Joining several values
+
+```text
+confidence(u) = 1 - (1 - start(u)) * product of (1 - each value that reaches u)
+```
+
+This is a noisy-OR: several weak hints add up to a stronger one. It assumes that the hints are
+independent, which log lines of the same failure are not. A node passes its value on again only if
+it grew by more than 0.05.
+
+## Known problem
+
+The result is written to the nodes and becomes their starting value in the next run. Investigating
+the same pod again therefore raises the confidence without any new evidence.

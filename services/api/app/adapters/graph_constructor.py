@@ -45,15 +45,17 @@ def run_entity_linking():
 
 
 def build_service_dependency_map():
+    """Link services that call each other. Returns how many links there are.
+
+    A span whose parent span belongs to another service is a call. Without traces,
+    the only other sign used is an environment variable that names a service.
+    Nothing is guessed from the names of the services themselves.
     """
-    Builds a lightweight service dependency map from the currently discovered
-    Kubernetes service, pod, and trace span call relationships.
-    """
-    # 1. Primary approach: trace span relationship mapping
     trace_query = """
-    MATCH (s1:Service)<-[:BELONGS_TO]-(p1:Pod)-[:HAS_TRACE]->(t1:Trace)
-    MATCH (t2:Trace)<-[:HAS_TRACE]-(p2:Pod)-[:BELONGS_TO]->(s2:Service)
-    WHERE t2.parentSpanId = t1.spanId AND s1 <> s2
+    MATCH (parent:TraceSpan)-[:CALLS]->(child:TraceSpan)
+    WHERE parent.serviceName <> child.serviceName
+    WITH DISTINCT parent.serviceName AS caller, child.serviceName AS callee
+    MATCH (s1:Service {name: caller}), (s2:Service {name: callee})
     MERGE (s1)-[r:CALLS]->(s2)
     RETURN count(r) as relationships_created
     """
@@ -62,7 +64,6 @@ def build_service_dependency_map():
     if count > 0:
         return count
 
-    # 2. Secondary fallback: environment variable hostname matching
     env_query = """
     MATCH (s1:Service)<-[:BELONGS_TO]-(p1:Pod)
     MATCH (s2:Service)
@@ -76,34 +77,6 @@ def build_service_dependency_map():
     RETURN count(r) as relationships_created
     """
     result = neo4j_client.execute_query(env_query)
-    count = result[0]["relationships_created"] if result else 0
-    if count > 0:
-        return count
-
-    # 3. Tertiary fallback: microservice naming conventions
-    convention_query = """
-    MATCH (s1:Service), (s2:Service)
-    WHERE s1 <> s2 AND (
-        (s1.name CONTAINS "frontend" AND (
-            s2.name CONTAINS "payment"
-            OR s2.name CONTAINS "auth"
-            OR s2.name CONTAINS "api"
-        ))
-        OR (s1.name CONTAINS "payment" AND (
-            s2.name CONTAINS "db"
-            OR s2.name CONTAINS "postgres"
-            OR s2.name CONTAINS "database"
-        ))
-        OR (s1.name CONTAINS "auth" AND (
-            s2.name CONTAINS "db"
-            OR s2.name CONTAINS "postgres"
-            OR s2.name CONTAINS "database"
-        ))
-    )
-    MERGE (s1)-[r:CALLS]->(s2)
-    RETURN count(r) as relationships_created
-    """
-    result = neo4j_client.execute_query(convention_query)
     return result[0]["relationships_created"] if result else 0
 
 
@@ -115,7 +88,7 @@ def record_state_history(pod_id: str, new_status: str, timestamp: int):
     query = """
     MATCH (p:Pod {id: $pod_id})
     CREATE (h:StateChange {
-        id: apoc.create.uuid(),
+        id: randomUUID(),
         timestamp: $timestamp,
         oldStatus: COALESCE(p.status, "Unknown"),
         newStatus: $new_status

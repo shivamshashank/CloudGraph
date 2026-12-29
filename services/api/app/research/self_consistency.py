@@ -1,29 +1,28 @@
-"""Self-consistency hallucination baseline — compared head-to-head with GPCS.
+"""Asks for a diagnosis several times and measures which claims come back.
 
-Self-consistency (Wang et al.-style) is the dominant model-internal
-hallucination-detection family in the literature: generate the same answer
-multiple times at elevated temperature and flag claims that don't recur
-across samples. GPCS (`app.research.gpcs`) is evidence-grounded instead —
-this module exists to produce a fair, apples-to-apples comparison between
-the two (Contribution 2, `research/NOVEL_CONTRIBUTIONS.md`).
+Self-consistency (Wang et al.) generates the same answer several times at a raised
+temperature and flags claims that do not recur. It is compared with checking claims
+against the evidence (app.research.claim_verifier).
 
-This is only a meaningful measurement when generations actually vary due to
-real LLM stochasticity. It must never silently accept the deterministic
-rule-based consensus fallback as if it were a valid sample — every claim
-would trivially "recur" in 100% of identical generations, which is not a
-measurement of anything.
+This only means something if the answers really vary. A rule-based fallback answer
+must never pass as a sample: it is the same every time, so every claim would "recur".
 """
 
-import datetime
 import logging
 import os
-import re
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import requests
 
-from app.research.claim_verifier import CONFLICT, SAME, compare_claims, names_in
+from app.research.claim_verifier import CONFLICT, SAME, compare_claims
+from app.research.diagnosis import (
+    InvalidDiagnosis,
+    answer_format,
+    briefing,
+    build_incident,
+    read_diagnosis,
+)
 from app.research.gpcs import GraphProvenanceClaimScorer, call_llm
 from app.research.llm_settings import load_stored_llm_settings
 from app.services.embeddings import SentenceTransformerEmbedder
@@ -66,6 +65,8 @@ _QUOTA_EXHAUSTED_MARKERS = (
     "rate_limit_exceeded",
     "429",
     "too many requests",
+    # The spending cap of an experiment, or an empty account.
+    "402 client error",
 )
 
 
@@ -78,100 +79,46 @@ def _is_quota_exhausted_reason(reason: Optional[str]) -> bool:
 
 MAX_ATTEMPTS_PER_SAMPLE = 3
 
-# Called once per /orchestrate attempt, success or failure, with a JSON record:
-# {timestamp, scenario_id, request, status_code, response, error}. llm_api_key is
-# redacted before the logger sees it. This is for experiment auditability, never
-# to persist a credential.
-RequestLogger = Callable[[Dict[str, Any]], None]
-
-
-def _sanitize_request_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
-    sanitized = dict(payload)
-    if sanitized.get("llm_api_key"):
-        sanitized["llm_api_key"] = "<redacted>"
-    return sanitized
-
 
 def _request_one_sample(
     scenario: Dict[str, Any],
     temperature: float,
     orch_addr: str,
-    request_logger: Optional[RequestLogger] = None,
     retrieval_results: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Request one real, LLM-backed RCA generation for a scenario.
+    """Request one real diagnosis from the five agents and the main agent.
 
-    retrieval_results is the only evidence the agents receive (see
-    build_incident_request). Empty is the no-context floor; the raw and
-    hybrid conditions pass their retrieval, so only the context varies.
-
-    That injection was broken from the introduction of this path until it was
-    fixed: the envelope built here lacked the "status" key the
-    investigation-engine guard tested, so retrieval was dropped before prompt
-    construction and raw/hybrid sent byte-identical prompts to none. Results
-    produced before the fix do not vary the context condition at all. See
-    _retrieval_envelope() and docs/TRACE_RAW.md.
+    retrieval_results is the only evidence they receive, so between conditions only
+    the evidence varies. Empty means the task alone.
     """
     llm_settings = load_stored_llm_settings()
-    request_payload = {
-        **build_incident_request(scenario, retrieval_results),
-        "llm_temperature": temperature,
-        "llm_provider": llm_settings.get("provider"),
-        "llm_api_key": llm_settings.get("api_key"),
-        "llm_model": llm_settings.get("model"),
-    }
-
-    def _log(
-        status_code: Optional[int], response_body: Any, error: Optional[str]
-    ) -> None:
-        if request_logger is None:
-            return
-        request_logger(
-            {
-                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                "scenario_id": scenario["id"],
-                # Retrieval size and provenance per call, so cross-scenario
-                # contamination is auditable from the log. Previously it could
-                # only be reconstructed by string-matching other scenarios'
-                # entity names, which is how a full invalid run went unnoticed.
-                "n_retrieval_results": len(retrieval_results or []),
-                "retrieval_scenario_ids": sorted(
-                    {
-                        str(item.get("metadata", {}).get("scenario_id"))
-                        for item in (retrieval_results or [])
-                        if isinstance(item, dict)
-                        and item.get("metadata", {}).get("scenario_id")
-                    }
-                ),
-                "request": _sanitize_request_payload(request_payload),
-                "status_code": status_code,
-                "response": response_body,
-                "error": error,
-            }
-        )
-
     try:
         response = requests.post(
             f"{orch_addr.rstrip('/')}/orchestrate",
-            json=request_payload,
-            # Must exceed the orchestrator's 360s wait plus 60s for consensus.
-            timeout=600,
+            json={
+                "incident": build_incident(scenario, retrieval_results),
+                "direct_telemetry": False,
+                "llm_temperature": temperature,
+                "llm_provider": llm_settings.get("provider"),
+                "llm_api_key": llm_settings.get("api_key"),
+                "llm_model": llm_settings.get("model"),
+            },
+            # Long, because the gateway may repeat a slow call several times.
+            timeout=4000,
         )
     except requests.RequestException as exc:
-        _log(None, None, str(exc))
         raise SelfConsistencyUnavailableError(
             f"agent-orchestrator unreachable at {orch_addr}: {exc}"
         ) from exc
 
     if response.status_code != 200:
-        _log(response.status_code, None, f"HTTP {response.status_code}")
         raise SelfConsistencyUnavailableError(
             f"agent-orchestrator returned HTTP {response.status_code} "
-            f"for scenario {scenario['id']}: {response.text[:300]}"
+            f"for scenario {scenario['id']}: {response.text[:300]}",
+            retryable=not _is_quota_exhausted_reason(response.text),
         )
 
     rdata = response.json()
-    _log(response.status_code, rdata, None)
     consensus = rdata.get("consensus")
     if rdata.get("status") != "success" or not consensus:
         raise SelfConsistencyUnavailableError(
@@ -198,64 +145,21 @@ def _request_one_sample(
             "specialists fell back to rules after a failed LLM call: "
             f"{failed_specialists(consensus)}"
         )
-    return consensus
+    return _with_diagnosis(consensus, scenario)
+
+
+def _with_diagnosis(answer: Dict[str, Any], scenario: Dict[str, Any]) -> Dict[str, Any]:
+    """Add the diagnosis to be scored, or fail if the answer has none."""
+    try:
+        diagnosis = read_diagnosis(answer, scenario["services"])
+    except InvalidDiagnosis as exc:
+        raise SelfConsistencyUnavailableError(
+            f"the diagnosis for {scenario['id']} has the wrong form: {exc}"
+        ) from exc
+    return {**answer, "diagnosis": diagnosis}
 
 
 RETRY_BACKOFF_SECONDS = 4.0
-
-
-# Bookkeeping that tells a model it is inside a benchmark, or which case it is.
-_INTERNAL_KEYS = frozenset(
-    {
-        "id",
-        "source_id",
-        "scenario_id",
-        "is_benchmark",
-        "embedding_backend",
-        "embedding",
-        "hash",
-    }
-)
-_SCENARIO_MARKER = re.compile(r"\brcaeval-\d+", re.IGNORECASE)
-
-
-def _strip_internal(value: Any) -> Any:
-    """Remove benchmark bookkeeping from evidence before it enters a prompt."""
-    if isinstance(value, dict):
-        return {
-            key: _strip_internal(item)
-            for key, item in value.items()
-            if key not in _INTERNAL_KEYS
-        }
-    if isinstance(value, (list, tuple)):
-        return [_strip_internal(item) for item in value]
-    if isinstance(value, str):
-        return _SCENARIO_MARKER.sub("incident", value)
-    return value
-
-
-def build_incident_request(
-    scenario: Dict[str, Any], retrieval_results: Optional[List[Dict[str, Any]]]
-) -> Dict[str, Any]:
-    """The /orchestrate payload shared by every evaluation path.
-
-    Agents get the affected service's name and whatever this context condition
-    retrieved, and nothing else. error_logs used to carry all observed symptoms
-    in every condition, and the agents also read the seeded graph directly, so
-    "none" was not a no-context floor and raw/hybrid mostly repeated evidence
-    that was already present. The dataset records no pod status, so none is
-    claimed.
-    """
-    return {
-        "pod_id": scenario["target_entity"],
-        "pod_name": scenario["target_entity"],
-        "pod_status": "Unknown",
-        "namespace": "cloudgraph-system",
-        "error_logs": [],
-        "evidence_context": [],
-        "direct_telemetry": False,
-        "retrieval_context": _retrieval_envelope(retrieval_results),
-    }
 
 
 def failed_specialists(consensus: Dict[str, Any]) -> List[str]:
@@ -267,34 +171,10 @@ def failed_specialists(consensus: Dict[str, Any]) -> List[str]:
     ]
 
 
-def _retrieval_envelope(retrieval_results):
-    """Build the retrieval_context payload for an /orchestrate request.
-
-    Carries BOTH "results" (the items, which the specialists inject into their
-    prompts) and "status" (the key the live path's envelope uses). Emitting
-    both keeps one contract for a field that previously had two: the research
-    path sent {"results": [...]} with no status, the investigation-engine
-    guard tested status only, and every retrieved item was dropped before
-    prompt construction. See investigation-engine `_retrieval_items()`.
-
-    "status" is "empty" rather than "success" when there is nothing to send,
-    so the `none` condition stays a true floor instead of injecting an empty
-    evidence block.
-    """
-    items = _strip_internal(list(retrieval_results or []))
-    return {
-        "status": "success" if items else "empty",
-        "source": "evaluation-retrieval",
-        "summary": f"Retrieved {len(items)} evidence items for this scenario.",
-        "results": items,
-    }
-
-
 def _generate_one_sample(
     scenario: Dict[str, Any],
     temperature: float,
     orch_addr: str,
-    request_logger: Optional[RequestLogger] = None,
     retrieval_results: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Request one real, LLM-backed generation, retrying transient failures
@@ -316,7 +196,6 @@ def _generate_one_sample(
                 scenario,
                 temperature,
                 orch_addr,
-                request_logger=request_logger,
                 retrieval_results=retrieval_results,
             )
         except SelfConsistencyUnavailableError as exc:
@@ -362,7 +241,7 @@ def _generate_samples(
     bursting all n_samples * 6 calls back to back — same token-per-minute
     rationale as the retry backoff in _generate_one_sample.
 
-    call_options holds orch_addr/request_logger/retrieval_results
+    call_options holds orch_addr/retrieval_results
     together — the same rarely-all-set "advanced wiring" bundling
     generate_and_score's own call_options param uses, so this stays under
     the argument-count threshold.
@@ -376,7 +255,6 @@ def _generate_samples(
                 scenario,
                 temperature,
                 call_options["orch_addr"],
-                request_logger=call_options.get("request_logger"),
                 retrieval_results=call_options.get("retrieval_results"),
             )
         )
@@ -460,13 +338,6 @@ def _score_claim_recurrence(
     return scored_claims, sum(claim["unsupported"] for claim in scored_claims)
 
 
-def _service_names(scenario: Dict[str, Any]) -> set[str]:
-    """Service names in the scenario's telemetry. Only used to read claims."""
-    return names_in(scenario.get("observed_symptoms") or []) | {
-        scenario["target_entity"]
-    }
-
-
 def generate_and_score(
     scenario: Dict[str, Any],
     n_samples: int = DEFAULT_N_SAMPLES,
@@ -487,20 +358,9 @@ def generate_and_score(
     text is split into the same claims by both methods, only the
     verification mechanism differs.
 
-    The returned "extracted_claims" is that exact segmentation of the
-    primary generation, and callers comparing against GPCS must hand it
-    back to score_claims(claims=...) rather than letting GPCS re-extract.
-    extract_claims is an LLM call, so a second invocation on the same text
-    returns a *different* segmentation — a different claim count, and
-    different text under the same positional "claim-N" id. Joining the two
-    outputs by claim_id then silently pairs unrelated claims.
-
-    call_options holds the advanced/rarely-set wiring together —
-    orch_addr (defaults to AGENT_ORCHESTRATOR_URL), request_logger, and
-    retrieval_results (None by default — no evidence reaches the agents;
-    passing Day 3's raw-context or ranked-hybrid retrieval results here
-    runs the identical generation+scoring pipeline against a different
-    context condition — see app/research/report_runner.py).
+    call_options holds the rarely-set wiring together: orch_addr (defaults to
+    AGENT_ORCHESTRATOR_URL) and retrieval_results, the evidence of this condition
+    (none by default).
     """
     if n_samples < 2:
         raise ValueError("self-consistency requires at least 2 samples")
@@ -519,7 +379,6 @@ def generate_and_score(
         temperature,
         {
             "orch_addr": orch_addr,
-            "request_logger": call_options.get("request_logger"),
             "retrieval_results": call_options.get("retrieval_results"),
         },
     )
@@ -530,7 +389,7 @@ def generate_and_score(
         primary_claims,
         claims_per_generation[1:],
         embedder,
-        _service_names(scenario),
+        scenario["services"],
     )
 
     total = len(scored_claims)
@@ -545,46 +404,25 @@ def generate_and_score(
     }
 
 
-# ---------------------------------------------------------------------------
-# Matched-compute control (research/NOVEL_CONTRIBUTIONS.md Contribution 5,
-# 7_DAY_SPRINT_CHECKLIST.md Day 4): "self-consistency ensemble of a single
-# LLM at matched call-count" — one direct LLM call given the same evidence
-# the real orchestrator's specialists would see, with none of the 5-agent
-# specialization or consensus voting. Sampled DEFAULT_MATCHED_COMPUTE_
-# SAMPLES times (matching the real system's ~5-6 calls/scenario) and
-# self-consistency-scored the same way as generate_and_score above, so the
-# two arms are comparable except for the one variable this control isolates
-# — architecture (5 specialists + consensus) vs. raw compute (N independent
-# single-LLM samples).
-# ---------------------------------------------------------------------------
-
-DEFAULT_MATCHED_COMPUTE_SAMPLES = 5
+# --- One LLM instead of five agents --------------------------------------------
+#
+# The same evidence as the hybrid agents get, the same task and the same number of
+# tries, but one direct call per try. Any difference is due to the agents.
 
 
 def _build_single_llm_prompt(
     scenario: Dict[str, Any], retrieval_text: str
 ) -> Tuple[str, str]:
-    """Same task the real ConsensusEngine performs (produce title/summary/
-    cause from telemetry), but as one direct call with no specialist
-    agents in between — this is the isolated variable for the control."""
-    evidence_section = (
-        f"\n\nRetrieved evidence:\n{retrieval_text}" if retrieval_text else ""
+    """The task and answer format are word for word those of the main agent."""
+    parts = [
+        "You are investigating an incident.",
+        briefing(scenario),
+        f"Evidence:\n{retrieval_text}" if retrieval_text else "",
+        answer_format(),
+    ]
+    return "\n\n".join(filter(None, parts)), (
+        "You are an expert incident investigator. You output strictly JSON."
     )
-    prompt = (
-        f"You are investigating an incident affecting pod "
-        f"'{scenario['target_entity']}' (status: Unknown)."
-        f"{evidence_section}\n\n"
-        f"Determine the root cause. Your response MUST be a JSON object "
-        f"with fields:\n"
-        f"- 'title': A short title (e.g. 'OOM Killed on billing-service').\n"
-        f"- 'summary': A high-level description of impact.\n"
-        f"- 'cause': A detailed explanation of the root cause.\n"
-    )
-    system_prompt = (
-        "You are an expert AIOps incident investigator working alone, "
-        "with no other agents to consult. You output strictly JSON."
-    )
-    return prompt, system_prompt
 
 
 def _generate_one_llm_only_sample(
@@ -592,7 +430,6 @@ def _generate_one_llm_only_sample(
     temperature: float,
     llm_settings: Dict[str, Any],
     retrieval_text: str,
-    request_logger: Optional[RequestLogger] = None,
 ) -> Dict[str, Any]:
     """One direct call_llm() invocation — no orchestrator, no specialists.
 
@@ -607,31 +444,20 @@ def _generate_one_llm_only_sample(
         llm_res = call_llm(
             prompt, system_prompt, llm_settings=llm_settings, temperature=temperature
         )
-        if request_logger is not None:
-            request_logger(
-                {
-                    "timestamp": datetime.datetime.now(
-                        datetime.timezone.utc
-                    ).isoformat(),
-                    "scenario_id": scenario["id"],
-                    "request": {
-                        "provider": llm_settings.get("provider"),
-                        "model": llm_settings.get("model"),
-                        "temperature": temperature,
-                        "prompt": prompt,
-                    },
-                    "response": llm_res,
-                    "error": None if llm_res else "call_llm returned None",
-                }
-            )
         if llm_res and all(k in llm_res for k in ("title", "summary", "cause")):
-            return {
+            generation = {
                 "title": str(llm_res["title"]),
                 "summary": str(llm_res["summary"]),
                 "cause": str(llm_res["cause"]),
                 "generation_source": "llm",
             }
-        last_error = "call_llm returned None or an incomplete response"
+            try:
+                diagnosis = read_diagnosis(llm_res, scenario["services"])
+                return {**generation, "diagnosis": diagnosis}
+            except InvalidDiagnosis as exc:
+                last_error = f"the diagnosis has the wrong form: {exc}"
+        else:
+            last_error = "call_llm returned None or an incomplete response"
         logger.warning(
             "Single-LLM sample attempt %d/%d failed for scenario '%s': %s",
             attempt,
@@ -649,7 +475,6 @@ def _generate_one_llm_only_sample(
 def _generate_llm_only_samples(
     scenario: Dict[str, Any],
     generation_config: Dict[str, Any],
-    request_logger: Optional[RequestLogger],
 ) -> List[Dict[str, Any]]:
     """Generate generation_config["n_samples"] independent direct
     generations, spacing calls out the same way _generate_samples does for
@@ -670,7 +495,6 @@ def _generate_llm_only_samples(
                 generation_config["temperature"],
                 generation_config["llm_settings"],
                 generation_config["retrieval_text"],
-                request_logger=request_logger,
             )
         )
     return generations
@@ -678,20 +502,15 @@ def _generate_llm_only_samples(
 
 def generate_and_score_single_llm(
     scenario: Dict[str, Any],
-    n_samples: int = DEFAULT_MATCHED_COMPUTE_SAMPLES,
+    n_samples: int = DEFAULT_N_SAMPLES,
     temperature: float = DEFAULT_TEMPERATURE,
-    request_logger: Optional[RequestLogger] = None,
     retrieval_text: str = "",
 ) -> Dict[str, Any]:
-    """The matched-compute control's "single LLM" arm: n_samples independent
-    direct generations (no specialist orchestration), self-consistency-
-    scored identically to generate_and_score so the two arms differ only in
-    architecture, not in how "unsupported" is measured.
+    """The "single" condition: direct answers of one LLM, scored exactly like
+    those of the agents in generate_and_score.
 
-    retrieval_text should come from whatever context condition the real
-    5-agent baseline being compared against used (format
-    it with evaluation.extract_text_from_results) — otherwise a
-    difference in input evidence, not architecture, would explain any gap.
+    retrieval_text must be the lines the hybrid agents get (evidence_lines), or a
+    difference in evidence could explain any gap.
     """
     if n_samples < 2:
         raise ValueError("self-consistency requires at least 2 samples")
@@ -710,7 +529,6 @@ def generate_and_score_single_llm(
             "llm_settings": llm_settings,
             "retrieval_text": retrieval_text,
         },
-        request_logger,
     )
 
     claims_per_generation = _extract_all_claims(scorer, generations)
@@ -719,7 +537,7 @@ def generate_and_score_single_llm(
         primary_claims,
         claims_per_generation[1:],
         embedder,
-        _service_names(scenario),
+        scenario["services"],
     )
 
     total = len(scored_claims)
@@ -727,6 +545,7 @@ def generate_and_score_single_llm(
         "unsupported_claim_rate": round(unsupported / total, 3) if total else None,
         "claim_count": total,
         "claims": scored_claims,
+        "extracted_claims": primary_claims,
         "n_samples": n_samples,
         "temperature": temperature,
         "generations": generations,

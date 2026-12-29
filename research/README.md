@@ -1,35 +1,32 @@
 # Research notes
 
-[Repository](https://github.com/shivamshashank/CloudGraph) ·
-[Experiment 1](https://github.com/shivamshashank/CloudGraph/tree/main/experiment-1-benchmark)
-
-Two documents supporting the evaluation in
-[`experiment-1-benchmark/`](../experiment-1-benchmark/).
-
-| Document | Contents |
+| Page | Contents |
 |---|---|
-| [`LABELLING_POLICY.md`](LABELLING_POLICY.md) | How claim correctness is decided — the rules the labeller applies |
-| [`RESEARCH_GAPS.md`](RESEARCH_GAPS.md) | Where this work sits against the literature |
-| [`NOVEL_CONTRIBUTIONS.md`](NOVEL_CONTRIBUTIONS.md) | Candidate contributions with their falsification criteria |
+| [Research gaps](RESEARCH_GAPS.md) | Where this work sits in the literature |
+| [Contributions](NOVEL_CONTRIBUTIONS.md) | What the paper can claim, and what each claim needs |
+| [The experiment](../experiment/README.md) | Data, methods, scores and rules |
 
-## What the evaluation establishes
+## Questions
 
-- **Only 4.8% of generated claims are adjudicable.** 93 of 1,950. The remainder are
-  descriptive rather than causal, or name no mechanism the benchmark can settle.
-  This bounds what any claim-level verifier can be shown to do on this class of
-  benchmark.
-- **Graph-provenance scoring behaves differently from a self-consistency
-  baseline, at no additional inference cost**, flagging more claims in 51 of 54 runs.
-- **Ranked retrieval cuts the request payload by 52% against an unranked dump**
-  and produces a higher proportion of adjudicable claims.
+| | Question | Comparison |
+|---|---|---|
+| **1 (main)** | Is evidence joined up through the graph as good as all the evidence? | Hybrid against raw |
+| **2** | Does the graph itself add anything? | Hybrid against search |
+| **3** | Are six agents better than one LLM? | Hybrid against one LLM |
+| **4** | Do claim checks give higher scores to right diagnoses? | Verdicts of right and wrong diagnoses |
 
-## What it does not establish
+The first three comparisons are fixed in
+[`scoring.py`](../services/api/app/research/scoring.py). **None has an answer yet:** the final study
+has not been run.
 
-- That **graph-temporal evidence overrides semantic plausibility**. An earlier
-  version of this page said a seeded commit was rejected as the root cause in
-  every scenario. It was blamed in 7 of the 18 RAW runs.
-- That graph-provenance scoring is **more accurate**. It is stricter. On 93
-  labelled claims the two verifiers differ by one claim.
-- That **ranked retrieval improves correctness** over supplying no context at
-  all. It does not, on this benchmark.
-- Anything about **calibration**. Thresholds are hand-set defaults.
+## How an answer is judged
+
+By a script, against the dataset's answer key. The first service named must have a true fault.
+Faults that reached no other service are marked as optional in the dataset. Naming one is neither
+right nor wrong, so the next service named counts. No person and no LLM labels anything.
+
+## Earlier versions
+
+They used RCAEval, where a person's rules decided if a claim was right, and only 93 of 1,950
+claims could be decided. That is why the project moved to a dataset with an answer for every
+incident. The old notes are under the Git tag `before-single-experiment`.

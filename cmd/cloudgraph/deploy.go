@@ -877,6 +877,22 @@ func getPublicIP() string {
 	return "localhost"
 }
 
+// detectClusterHostIP returns the node's InternalIP, which on the single-node
+// kubeadm clusters this deploys is where Ingress is reachable. "" if unknown.
+func detectClusterHostIP() string {
+	if !commandExists("kubectl") {
+		return ""
+	}
+	out, err := commandOutput(
+		"kubectl", "get", "nodes",
+		"-o", `jsonpath={.items[0].status.addresses[?(@.type=="InternalIP")].address}`,
+	)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
 // resolveAccessIP picks the address to show the operator for reaching Ingress.
 // An external IP lookup is right on a cloud VM (EC2's own interface only has a
 // private VPC address) but wrong on a local hypervisor, where it returns the

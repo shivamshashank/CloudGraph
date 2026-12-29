@@ -19,8 +19,8 @@ are committed under `docs/guides/images/`.
 **Empty states are not shown.** The walkthrough documents the system doing its
 job. Where a screen has a placeholder, it is described in prose instead.
 
-**The Benchmark screen is hidden in this release** and deferred to the next
-version — see [§8](#8-benchmark--hidden-in-this-release).
+**The pages changed after the screenshots were taken.** The sidebar now has a Study Results
+link, and a missing confidence shows as "not known".
 
 Each screen below lists the endpoint it calls. Known limitations are called out
 inline, next to the screen they affect.
@@ -33,12 +33,11 @@ inline, next to the screen they affect.
 |---|---|---|
 | 1 | Topology Map | 01–02 |
 | 2 | AI Diagnosis — Investigation | 03 |
-| 3 | AI Diagnosis — Context Explorer | hidden |
 | 4 | Log Stream | 08 |
 | 5 | Evidence & Search | 09–10 |
 | 6 | LLM Settings | 11 |
 | 7 | Data stores — Neo4j & Qdrant | 12–14 |
-| 8 | Benchmark | hidden |
+| 8 | Study Results | none |
 | 9 | The global shell | all |
 
 ---
@@ -126,16 +125,16 @@ This is genuine LLM output against the live cluster. **Measured end-to-end:
   1. **Five specialist agents** — monitoring, log, deployment, topology,
      security — each an independent LLM call over its own evidence slice,
      returning a finding plus a `confidence` in `[0,1]`.
-  2. **ConsensusEngine** — a *static weighted aggregation*, not a reasoning
-     agent, fusing the five findings into one report.
+  2. **Main agent** — one more LLM call that joins the five findings into one report. If it
+     fails, fixed rules write the report, and the answer says so.
   3. **GCP** — Graph Confidence Propagation, Noisy-OR belief propagation over
      the topology with hop-decay.
-  4. **GPCS** — Graph-Provenance Claim Scoring splits the narrative into atomic
-     claims and scores each against graph evidence.
+  4. **GPCS** — Graph-Provenance Claim Scoring splits the text into single
+     claims and compares each with the recorded evidence.
 - **Left rail — `DISCOVERED ISSUES (5)`** with severity chips (HIGH / MEDIUM /
   LOW). Each is a separate investigation, keyed by incident UUID.
 - **Right pane** shows the selected issue: **Root Cause Confidence 100%**,
-  **Remediation Confidence 90%**, the identified root cause, the anomalous
+  **Remediation Confidence 90%** (from hand-set weights, not a measured accuracy), the identified root cause, the anomalous
   telemetry that supports it, and the ranked evidence.
 - **The diagnosis is correct and non-trivial.** It identified a real RBAC
   misconfiguration in this cluster — `system:serviceaccount:cloudgraph-system:otel-collector`
@@ -144,7 +143,7 @@ This is genuine LLM output against the live cluster. **Measured end-to-end:
 - **It also caught a disagreement between its own agents:** *"SECURITY agent's
   'No RBAC alerts' (0.8) is a false negative — it checks for breaches/secrets,
   not authorization misconfiguration — and is overridden by explicit log
-  evidence."* That is the consensus step doing real work rather than averaging.
+  evidence."* That is the main agent weighing the findings rather than averaging them.
 - **Namespace is hardcoded** to `cloudgraph-system` in the request body, so the
   UI cannot investigate workloads in other namespaces.
 
@@ -155,61 +154,6 @@ This is genuine LLM output against the live cluster. **Measured end-to-end:
 | `GCP KeyError` | Every investigation returned HTTP 500 | `gcp.py` skips neighbours outside the scored subgraph |
 | LLM settings not threaded to consensus | Agents used the configured provider; consensus 401'd against OpenAI and silently degraded to rule-based | API falls back to stored settings |
 | 15 s UI proxy timeout | A 6.5-minute investigation always 500'd mid-flight | Long-running endpoints get 900 s; server made threaded |
-
----
-
-<!-- Context Explorer section - commented out in UI release
-## 3. AI Diagnosis — Context Explorer tab
-
-The instrument panel behind the research: it shows exactly what each retrieval
-configuration fed the model. One text input, a `Compare Context` button, and
-four result sub-tabs.
-
-### 3.1 Payload — four configurations side by side
-
-![Context Explorer payload view](images/ui/04-diagnosis-context-payload.png)
-
-- **`POST /api/v1/investigations/context-comparison`** with `{query, namespace}`.
-  **This works without an LLM** — it is pure retrieval inspection.
-- Header: *"Compared 4 configuration payloads for query 'cloudgraph-api'"* with
-  an **Unsupported claim rate: 0%**.
-- **Four cards** — Keyword Retrieval, Vector Retrieval, Hybrid Retrieval, and
-  Agent / GCP Context — each showing the literal JSON request:
-
-  ```json
-  { "query": "cloudgraph-api", "method": "keyword",
-    "retrieval": { "depth": 2, "start_time": null, "end_time": null,
-                   "ranking_formula": "keyword-only" },
-    "results": [ { "id": "4:9dc72ad0-…:2", "label": "Deployment", … } ] }
-  ```
-
-- **`depth: 2`** is the k-hop traversal bound. **`ranking_formula`** names the
-  scoring mode. **`start_time`/`end_time`** are the temporal window — `null`
-  here because no incident seed constrained it.
-- This is the UI counterpart of the `none` / `raw` / `hybrid` context ablation
-  in `experiment-1-benchmark/`, but it is an **inspection tool only**. No published number
-  comes from it.
-
-### 3.2 Retrieval, Evidence and Prompts
-
-![Retrieval view](images/ui/05-diagnosis-context-retrieval.png)
-
-- **Retrieval** — the ranked items each configuration actually returned, so you
-  can see where keyword and hybrid diverge on identical input.
-
-![Evidence view](images/ui/06-diagnosis-context-evidence.png)
-
-- **Evidence** — the evidence objects with their scores; the raw material GPCS
-  scores claims against.
-
-![Prompts view](images/ui/07-diagnosis-context-prompts.png)
-
-- **Prompts** — the fully assembled prompt text per configuration. This is what
-  makes prompt construction auditable by eye, and it is the screen that makes
-  the **ground-truth leakage** class of bug visible.
-- All four sub-tabs are **client-side switches over a single response** — no
-  refetch when you change tab.
--->
 
 ---
 
@@ -268,11 +212,9 @@ Two independent panels: a retrieval comparison, and an evidence fetch.
   - *Vector similarity contributed 0.000 from raw score 0.000*
   - *Graph proximity contributed 0.300 at 0 hop(s)*
   - *No timestamp was available, so recency contributed 0.000*
-- **Read that vector term carefully.** `0.000` is not "no match" — the Qdrant
-  collection `evidence` does not exist on a fresh deploy, so the semantic store
-  silently falls back to its local JSON file and the **neural half of hybrid
-  retrieval is switched off**. Nothing in the UI announces this — there is no
-  Qdrant indicator anywhere. It is the most misleading thing on screen.
+- **The `0.000` for vector similarity is not "no match".** The Qdrant collection was still
+  empty when this was taken. The API now creates its collections when it starts, but the UI
+  still does not show whether Qdrant is reachable.
 - **`seed → Seed node`** marks the traversal origin; `0 hop(s)` means this hit
   *is* the seed.
 - Type chips (`POD`, `DEPLOYMENT`, `SERVICE`) come from the Neo4j label.
@@ -292,9 +234,9 @@ Two independent panels: a retrieval comparison, and an evidence fetch.
 
 ![LLM Settings form](images/ui/11-llm-settings-form.png)
 
-- **LLM Provider** — three options: `openai` (OpenAI GPT models), `gemini`
+- **LLM Provider** — four options: `openai` (OpenAI GPT models), `gemini`
   (Google Gemini via its v1beta OpenAI-compatible endpoint), `meta` (Meta Llama
-  API).
+  API), `deepseek` (DeepSeek).
 - **API Key** — a password field. Helper text: *"Credentials are stored in
   CloudGraph's database and used server-side to call your provider."*
 - **Model Name** — free text and **required**; the exact model string passed to
@@ -306,10 +248,10 @@ Two independent panels: a retrieval comparison, and an evidence fetch.
   with a **401** at call time, visible only in the API logs. This was hit
   during capture: `muse-spark-1.2-contributor` with provider `openai` returned
   `invalid_api_key` on every call.
-- ⚠ **The key is returned in cleartext.** `GET /api/v1/settings` echoes the
-  stored `api_key` verbatim, and that endpoint is **unauthenticated**. Anyone
-  who can reach the API can read the live provider key with one curl. The
-  password field masks it in the form only — not in transit, not at rest.
+- **The saved key is never sent back.** The page only learns that a key exists. Leave the field
+  empty to keep it. Changing the provider needs a new key. The key is stored unencrypted in Neo4j.
+- ⚠ **The API has no login.** Anyone who can reach it can change these settings or start paid
+  calls, so do not expose it.
 
 ---
 
@@ -351,9 +293,8 @@ kubectl get secret -n cloudgraph-system cloudgraph-neo4j-auth -o jsonpath='{.dat
 - The star pattern is one pod accumulating many incidents across repeated
   investigation runs — each `Run AI Diagnosis` (§2.1) writes a new `Incident`
   and attaches it to the affected pod.
-- **This is the subgraph GPCS scores claims against.** When a claim is checked
-  for support, traversal starts from the incident seed and walks these edges;
-  `min_hop` in the trust formula is the shortest path found here.
+- **Past AI diagnoses are not evidence.** They are saved as `Incident` nodes, but left out of
+  search and of the claim check, so the app cannot confirm itself.
 
 ### 7.2 What is actually stored
 
@@ -387,55 +328,22 @@ kubectl get secret -n cloudgraph-system cloudgraph-neo4j-auth -o jsonpath='{.dat
 | Collection | Points | Vectors | Purpose |
 |---|---|---|---|
 | `evidence` | 2,219 | 384-dim, Cosine | Live evidence embeddings for hybrid retrieval |
-| `evidence_eval` | 0 | 384-dim, Cosine | Dedicated evaluation namespace, purged between scenarios |
+| `evidence_eval` | 0 | 384-dim, Cosine | For the experiment, emptied between incidents |
 
 - **384 dimensions** matches `all-MiniLM-L6-v2`; **Cosine** matches the
   similarity used by the hybrid ranker's `vector_similarity` term.
-- **`evidence_eval` is the isolation fix.** Cross-scenario contamination was
-  one of the four integrity defects: seeded evidence from other scenarios
-  stayed visible during evaluation. Runs now use this dedicated collection,
-  purged and asserted-empty between scenarios — which is why it reads 0 here.
-- **Note the contrast with §5.1**, where the hybrid card reported
-  `Vector similarity contributed 0.000`. On a *fresh* deploy the `evidence`
-  collection does not exist and the store falls back to a local JSON file. It
-  is populated here because ingestion has since run — so the vector term is
-  degraded on first use, not permanently broken. Nothing in the UI signals
-  which state you are in.
+- **`evidence_eval` keeps the experiment apart** from the data of the live cluster.
 
 ---
 
-## 8. Benchmark — hidden in this release
+## 8. Study Results — `results.html`
 
-The Benchmark screen is **commented out of the sidebar** on every page and
-deferred to the next version. The code is retained in full —
-`benchmark.html`, `benchmark.js`, `routers/benchmark.py` and its 204-line test
-suite — and the page is still reachable directly at `/benchmark.html` for
-development. Re-enable by restoring the commented anchor in the five pages that
-render the sidebar.
+Shows the saved result of the study: a table of the five methods, the planned comparisons, and
+every incident with a link to its full trace. It reads one file, `results.json`, which
+`services/api/scripts/publish_results.py` writes from the finished study. Until then the page
+says that the study has not been run.
 
-**Why it is hidden.** It implements a six-baseline ladder — Keyword → Vector →
-GraphRAG → +Agents → +GCP → +GPCS — measuring `tp`/`fp`/`fn` per rung. That
-asks a genuinely different research question from the published work
-(*"does each architecture layer earn its place?"* rather than *"does
-graph-grounded verification behave differently from self-consistency?"*), and
-it is **not citable as it stands**:
-
-- **No statistical treatment** — bare point estimates with no measure of
-  spread. The published results are reported the same way, as counts and rates
-  with no inferential statistics, but they carry an explicit statement of that
-  limitation and this ladder does not.
-- **Compute is confounded with architecture** — each rung adds LLM calls, so a
-  gain cannot be attributed to the layer rather than the extra tokens. The
-  **matched-compute control** is the correct instrument.
-- **Single pass per rung** — well inside the measured run-to-run variance at
-  temperature 0.8, which reached a 25.7-point spread across three runs of an
-  identical configuration (see `experiment-1-benchmark/README.md`).
-- **A different correctness construct** — `tp/fp/fn` against expected tags, not
-  the claim-level verdicts the paper reports.
-
-Making it citable is a separate study, tracked as Contribution 5 in
-[`research/NOVEL_CONTRIBUTIONS.md`](../../research/NOVEL_CONTRIBUTIONS.md).
-**No result in `experiment-1-benchmark/` came from this screen.**
+It never starts a run, so opening it costs nothing.
 
 ---
 
@@ -443,8 +351,8 @@ Making it citable is a separate study, tracked as Contribution 5 in
 
 Present on every page, rendered by `app.js`.
 
-- **Navigation** — five visible links: Topology Map, AI Diagnosis, Log Stream,
-  Evidence & Search, LLM Settings. (Benchmark is commented out — §8.)
+- **Navigation** — six links: Topology Map, AI Diagnosis, Log Stream,
+  Evidence & Search, Study Results, LLM Settings.
 - **Cluster Metrics** — four counters (Nodes, Pods, Deployments, Services)
   computed by counting labels in `GET /api/v1/graph/data`. They reflect the
   **graph**, not the cluster; before a discovery they read zero even on a
@@ -460,15 +368,8 @@ Present on every page, rendered by `app.js`.
 
 ---
 
-## What the published research used
+## The app and the experiment
 
-The evaluation in `experiment-1-benchmark/` was produced by
-`scripts/trace_scenario.py`, which calls the same modules as this UI — **not** by clicking
-through these screens. Setup: provider `meta`, model
-`muse-spark-1.2-contributor`, temperature 0.8, 18 RCAEval RE2 scenarios,
-1,057 LLM calls across 54 runs.
-
-The screens worth showing in a demo are the **Topology Map** (§1), the
-**AI Diagnosis** result (§2.1), and **GraphRAG Search** (§5.1) — the last
-making retrieval and prompt construction auditable, which is what the
-dissertation actually argues.
+The [experiment](../../experiment/README.md) uses the same agents and claim check as this app, but
+runs from the command line on recorded incidents. Nothing on these pages is a result, except the
+Study Results page.

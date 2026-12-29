@@ -154,10 +154,8 @@ def test_score_claims_returns_expected_structure(monkeypatch):
 def test_score_claims_uses_supplied_segmentation_without_re_extracting(monkeypatch):
     """Passing `claims` must bypass extract_claims entirely.
 
-    This is what keeps GPCS and self-consistency comparable claim-for-claim:
-    extraction is a non-deterministic LLM call, so re-running it on the same
-    text yields a different segmentation, and report_runner's claim_id join
-    across the two would then pair unrelated claims."""
+    Extraction is an LLM call, so running it again on the same text gives other
+    claims, and two ways of checking could not be compared claim for claim."""
 
     def fake_search(_payload: GraphRAGSearchPayload, method: str | None = None):
         assert method == "vector"

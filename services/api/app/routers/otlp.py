@@ -4,6 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from app.adapters.graph_constructor import build_service_dependency_map
 from app.adapters.loki import ingest_loki_log
 from app.adapters.prometheus import ingest_prometheus_metric
 from app.adapters.tempo import ingest_tempo_trace
@@ -75,6 +76,39 @@ def _all_payloads(batch: dict[str, Any], resource_key: str, signal_key: str):
             )
 
 
+def _number(point: dict[str, Any], metric: str) -> int | float:
+    value = point.get("asDouble", point.get("asInt", 0))
+    try:
+        return float(value) if "asDouble" in point else int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid numeric point for metric {metric}") from exc
+
+
+def _readings(metric: dict[str, Any]) -> tuple[list[tuple[str, float, dict]], int]:
+    """(name, value, point) for each value to store, and how many points are left out.
+
+    A histogram is stored as its count and its mean. Its buckets are not.
+    """
+    name = metric.get("name", "unknown")
+    for kind in ("gauge", "sum"):
+        if kind in metric:
+            points = metric[kind].get("dataPoints", [])
+            return [(name, _number(point, name), point) for point in points], 0
+    for kind in ("histogram", "exponentialHistogram", "summary"):
+        if kind in metric:
+            readings: list[tuple[str, float, dict]] = []
+            points = metric[kind].get("dataPoints", [])
+            for point in points:
+                count = int(point.get("count") or 0)
+                readings.append((f"{name}_count", count, point))
+                if count and "sum" in point:
+                    mean = float(point["sum"]) / count
+                    readings.append((f"{name}_mean", mean, point))
+            return readings, 0
+    others = [v for v in metric.values() if isinstance(v, dict) and "dataPoints" in v]
+    return [], sum(len(other["dataPoints"]) for other in others)
+
+
 async def _read_batch(request: Request) -> dict[str, Any]:
     if "json" not in request.headers.get("content-type", "").lower():
         raise HTTPException(
@@ -98,8 +132,12 @@ async def _read_batch(request: Request) -> dict[str, Any]:
 # The explicit OTLP mapping keeps each signal's field conversion auditable.
 # pylint: disable=too-many-locals
 async def ingest_otlp_metrics(request: Request):
-    """Ingest OTLP gauge/sum points into Neo4j and the semantic index."""
+    """Ingest OTLP points into Neo4j and the semantic index.
+
+    Points of an unknown kind are reported back, as OTLP asks.
+    """
     batch = await _read_batch(request)
+    left_out = 0
     try:
         for (
             resource,
@@ -111,27 +149,17 @@ async def ingest_otlp_metrics(request: Request):
             group,
         ) in _all_payloads(batch, "resourceMetrics", "scopeMetrics"):
             for metric in group.get("metrics", []):
-                points = metric.get("gauge", {}).get("dataPoints")
-                if points is None:
-                    points = metric.get("sum", {}).get("dataPoints")
-                if points is None:
-                    continue
-                for point in points:
+                readings, unknown = _readings(metric)
+                left_out += unknown
+                for name, value, point in readings:
                     labels = {**resource, **_attribute_map(point.get("attributes"))}
-                    value = point.get("asDouble", point.get("asInt", 0))
-                    try:
-                        value = float(value) if "asDouble" in point else int(value)
-                    except (TypeError, ValueError) as exc:
-                        raise ValueError(
-                            f"Invalid numeric point for metric {metric.get('name')}"
-                        ) from exc
                     timestamp = _unix_seconds(
                         point.get("timeUnixNano") or point.get("startTimeUnixNano")
                     )
                     result = ingest_prometheus_metric(
                         pod_id,
                         pod_name,
-                        metric.get("name", "unknown"),
+                        name,
                         value,
                         timestamp,
                         labels,
@@ -142,19 +170,26 @@ async def ingest_otlp_metrics(request: Request):
                     semantic_store.index_document(
                         metric_id,
                         (
-                            f"metric {metric.get('name')} for pod {pod_name} "
+                            f"metric {name} for pod {pod_name} "
                             f"value {value} timestamp {timestamp}"
                         ),
                         {
                             "type": "metrics-summary",
                             "label": "Metric",
-                            "name": metric.get("name"),
+                            "name": name,
                             "pod_name": pod_name,
                             "timestamp": timestamp,
                         },
                     )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if left_out:
+        return {
+            "partialSuccess": {
+                "rejectedDataPoints": str(left_out),
+                "errorMessage": "only gauges, sums, histograms and summaries are kept",
+            }
+        }
     return {}
 
 
@@ -261,6 +296,7 @@ async def ingest_otlp_traces(request: Request):
                         "timestamp": start_ns // 1_000_000_000,
                     },
                 )
+        build_service_dependency_map()
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     return {}

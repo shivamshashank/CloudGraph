@@ -10,11 +10,12 @@ router = APIRouter()
 
 @router.get("/api/v1/settings")
 def get_settings():
-    """Retrieve LLM settings from Neo4j."""
+    """The saved provider and model, and whether a key is saved. Never the key."""
     try:
         query = """
         MATCH (s:Settings {id: "llm_settings"})
-        RETURN s.provider as provider, s.api_key as api_key, s.model as model
+        RETURN s.provider as provider, s.model as model,
+               coalesce(s.api_key, "") <> "" as has_key
         LIMIT 1
         """
         records = neo4j_client.execute_query(query)
@@ -23,7 +24,7 @@ def get_settings():
                 "status": "success",
                 "settings": {
                     "provider": records[0]["provider"] or "",
-                    "api_key": records[0]["api_key"] or "",
+                    "has_key": bool(records[0]["has_key"]),
                     "model": records[0]["model"] or "",
                 },
             }
@@ -34,8 +35,27 @@ def get_settings():
 
 @router.post("/api/v1/settings")
 def save_settings(payload: SettingsPayload):
-    """Save LLM settings to Neo4j."""
+    """Save LLM settings to Neo4j.
+
+    Without a key, the saved one is kept, but only for the same provider. It must
+    not be sent to another one.
+    """
     try:
+        if not payload.api_key:
+            saved = neo4j_client.execute_query(
+                """
+                MATCH (s:Settings {id: "llm_settings", provider: $provider})
+                WHERE s.api_key <> ""
+                SET s.model = $model
+                RETURN s.id as id
+                """,
+                {"provider": payload.provider, "model": payload.model},
+            )
+            if not saved:
+                raise HTTPException(
+                    status_code=400, detail="This provider needs an API key"
+                )
+            return {"status": "success"}
         query = """
         MERGE (s:Settings {id: "llm_settings"})
         SET s.provider = $provider,

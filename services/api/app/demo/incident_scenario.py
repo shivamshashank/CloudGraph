@@ -163,7 +163,7 @@ spec:
 """
 
 
-# (name, category, builder). Categories match the benchmark's 5-way taxonomy.
+# (name, category, builder). Five kinds of failure.
 DEMO_INCIDENTS: dict[str, tuple[str, Callable[[], str]]] = {
     "image-pull-error": ("Deployment", build_demo_incident_manifest),
     "crashloop": ("Kubernetes", build_crashloop_incident_manifest),

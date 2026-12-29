@@ -266,7 +266,7 @@ class SettingsPayload(BaseModel):
     """Payload model for system LLM configuration settings."""
 
     provider: str
-    api_key: str
+    api_key: str = ""
     model: str
 
     def to_dict(self) -> dict[str, Any]:

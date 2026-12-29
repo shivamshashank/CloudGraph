@@ -292,7 +292,7 @@ def test_topology_agent_reasoning_and_fallback(monkeypatch):
     )
 
     def fake_neo4j_topology(query, _params=None):
-        if "noisy_neighbors" in query or "bad_pods" in query:
+        if "bad_pods" in query:
             return [{"node": "node-1", "bad_pods": ["bad-pod-a", "bad-pod-b"]}]
         return [{"service": "auth-service"}]
 
@@ -313,7 +313,7 @@ def test_topology_agent_reasoning_and_fallback(monkeypatch):
         lambda *args, **kwargs: None,
     )
     top_fallback = run_topology_agent("test-pod", llm_config=None)
-    assert "noisy_neighbors" in top_fallback["metadata"]
+    assert "unhealthy_pods_on_host" in top_fallback["metadata"]
     assert top_fallback["confidence"] == 0.86
 
 

@@ -79,9 +79,9 @@ flowchart TD
 | **Primary Responsibility** | Structural topology, physical relationships, and multi-hop graph traversal. | Dense vector embeddings, semantic search, and prompt context retrieval. |
 | **In-Memory Representation** | Nodes (`:Node`, `:Pod`, `:Service`), Labels, and Directed Edges (`:CALLS`, `:RUNS_ON`). | 384-dimensional dense vectors (`all-MiniLM-L6-v2`) with JSON metadata payloads. |
 | **Cluster Discovery Role** | **Direct Scraping Target** — Cypher `MERGE` queries create resource graph nodes and edges. | **Secondary Indexing Target** — Scraped text logs, metric names, and pod metadata are embedded and stored in collections. |
-| **Query Engine** | Neo4j Cypher (`MATCH`, `MERGE`, APOC procedures). | Cosine Similarity / HNSW Vector Index queries. |
+| **Query Engine** | Neo4j Cypher (`MATCH`, `MERGE`). | Cosine Similarity / HNSW Vector Index queries. |
 | **GraphRAG Usage (`HYBRID` Mode)** | Provides 2-hop structural neighborhood expansion (e.g. downstream service dependencies). | Retrieves top-k semantically relevant log lines, metric anomalies, and code commit vectors. |
-| **GPCS Claim Scoring Role** | Validates structural existence of services, pod states, and trace links. | Calculates vector similarity floor (`TRUST >= 0.3`) between claims and log evidence. |
+| **Claim check (GPCS)** | Records near the investigated pod and near every resource the claim names. | Records with a similar meaning. The claim is then compared with all of them by rules. |
 
 ---
 
@@ -120,7 +120,7 @@ sequenceDiagram
     Neo4j-->>Neo4j: MERGE (:Deployment)-[:MANAGES]->(:Pod)
 
     Disc->>Neo4j: build_service_dependency_map()
-    Neo4j-->>Neo4j: MERGE (:Service)-[:CALLS]->(:Service) (Trace/Env/Naming)
+    Neo4j-->>Neo4j: MERGE (:Service)-[:CALLS]->(:Service) (traces, else environment variables)
 
     Note over Disc: 5. Downstream Vector Indexing into Qdrant
     Disc->>VectorStore: index_document(content=log_line, metadata={pod, ns})

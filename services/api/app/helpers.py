@@ -38,7 +38,7 @@ def build_relevant_evidence(
                     "The pod belongs to this service and is part of the "
                     "active dependency chain."
                 ),
-                "confidence": row.get("service_conf") or 0.80,
+                "confidence": row.get("service_conf"),
             }
         )
     if row.get("deployment_name"):
@@ -50,7 +50,7 @@ def build_relevant_evidence(
                     "The deployment owning this pod is part of the workload "
                     "history being analyzed."
                 ),
-                "confidence": row.get("deployment_conf") or 0.75,
+                "confidence": row.get("deployment_conf"),
             }
         )
     if row.get("node_name"):
@@ -62,7 +62,7 @@ def build_relevant_evidence(
                     "This pod is scheduled onto the node shown by the "
                     "current topology graph."
                 ),
-                "confidence": row.get("node_conf") or 0.60,
+                "confidence": row.get("node_conf"),
             }
         )
     if row.get("log_messages"):
@@ -75,7 +75,6 @@ def build_relevant_evidence(
                     "evidence for the diagnosis."
                 ),
                 "messages": row["log_messages"],
-                "confidence": 0.85,
             }
         )
 

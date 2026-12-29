@@ -61,7 +61,6 @@ Commands:
   health         Check the CloudGraph API health endpoint
   ingest         Send a sample payload to the CloudGraph API
   deploy         Install Kubernetes (kubeadm), Helm, and CloudGraph
-  report         Generate the GPCS-vs-self-consistency research report
   uninstall      Uninstall CloudGraph and optionally dismantle the cluster
   help           Show this help message
 
@@ -72,9 +71,6 @@ Examples:
   cloudgraph health http://localhost:8000
   cloudgraph ingest http://localhost:8000 /api/v1/telemetry/logs
   sudo cloudgraph deploy
-  cloudgraph report --limit 3
-  cloudgraph report --limit 5 --offset 5    # scenarios 6-10, for batched runs
-  cloudgraph report http://localhost:8000
   cloudgraph uninstall
 `
 	fmt.Print(helpText)
@@ -182,8 +178,6 @@ func main() {
 		runIngest(cmdArgs)
 	case "deploy":
 		runDeploy()
-	case "report":
-		runReport(cmdArgs)
 	case "doctor":
 		runDoctor()
 	case "status":

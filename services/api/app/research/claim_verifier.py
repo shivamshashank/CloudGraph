@@ -23,6 +23,9 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
+from app.research.call_claims import CallFact, callers_measured, check_call, read_call
+from app.research.reading_claims import check_readings
+
 SUPPORTED = "supported"
 CONTRADICTED = "contradicted"
 NOT_ENOUGH = "not_enough_evidence"
@@ -59,8 +62,8 @@ _METRIC = re.compile(
 _METRIC_KEYS = tuple(_METRIC_WORDS)
 
 # What a node's Prometheus-style name measures. Other names are ignored on
-# purpose: live discovery writes random "pod_cpu_utilization_ratio" values
-# (k8s_discovery._simulate_pod_metrics), which are not evidence.
+# purpose: older versions wrote random "pod_cpu_utilization_ratio" values, which are
+# not evidence and may still be in a database.
 _NODE_METRICS = {
     "container_cpu_usage_seconds_total": "cpu",
     "container_memory_usage_bytes": "mem",
@@ -266,20 +269,21 @@ class MetricFact:
 
 
 @dataclass
-class EvidenceIndex:
+class EvidenceIndex:  # pylint: disable=too-many-instance-attributes
     """Evidence records, parsed once and searched for every claim."""
 
     subject: Optional[str] = None
     records: list[dict[str, Any]] = field(default_factory=list)
     metrics: list[MetricFact] = field(default_factory=list)
     logs: list[tuple[str, str, int]] = field(default_factory=list)
+    calls: list[CallFact] = field(default_factory=list)
     statuses: dict[str, tuple[str, int]] = field(default_factory=dict)
     links: dict[tuple[str, str, str], int] = field(default_factory=dict)
     names: set[str] = field(default_factory=set)
 
     def add_name(self, name: Any) -> None:
         """Register a service, pod or node name."""
-        if name and re.fullmatch(r"[\w.-]{3,}", str(name)):
+        if name and re.fullmatch(r"[\w.-]{2,}", str(name)):
             self.names.add(str(name).lower())
 
     def add_text(self, text: str, record: dict[str, Any], owner: str = "") -> None:
@@ -304,6 +308,12 @@ class EvidenceIndex:
                     source,
                 )
             )
+            return
+        call = read_call(line, source)
+        if call:
+            self.add_name(call.caller)
+            self.add_name(call.callee)
+            self.calls.append(call)
             return
         match = _LOG_LINE.match(line)
         service = match["service"].lower() if match else owner
@@ -563,7 +573,9 @@ def _parse_clause(clause: str, names: Optional[re.Pattern[str]]) -> _Change:
     text = _NEGATION.sub(" ", text) if not _words(_FLAT).search(text) else text
     for word, factor in (("doubled", 2.0), ("tripled", 3.0), ("halved", 2.0)):
         if word in text:
-            change.factors.append(_Factor(factor, factor, False, approximate=True))
+            more = re.search(rf"(?:more than|over)\s+{word}", text)
+            comparison = "above" if more else ""
+            change.factors.append(_Factor(factor, factor, False, comparison, True))
     for direction, strong, pattern in _DIRECTIONS:
         if pattern.search(text):
             if change.direction is None:
@@ -696,6 +708,9 @@ def _check_metric(change: _Change, metric: str, evidence: EvidenceIndex) -> Verd
     results = [(*_check_fact(change, fact), fact.source) for fact in facts]
     verdicts = {result[0] for result in results}
     one_service = len({fact.service for fact in facts}) == 1
+    if metric.startswith("latency") and change.pair and SUPPORTED not in verdicts:
+        if callers_measured(change.pair, change.names, evidence.calls):
+            return Verdict(NOT_ENOUGH, "its callers measured this, not the service")
     if metric == "latency" and one_service:
         # "Latency rose" does not say which percentile, so either will do.
         for wanted in (SUPPORTED, NOT_ENOUGH, CONTRADICTED):
@@ -815,6 +830,9 @@ def _check_link(
         if not pattern.search(text):
             continue
         source = evidence.links.get((relation, *pair))
+        if relation == "CALLS" and evidence.calls:
+            # check_call has already looked for a claim about one of the calls.
+            return Verdict(NOT_ENOUGH, "it is unclear what it says about the call")
         negated = bool(_NEGATION.search(text))
         if source is not None:
             verdict = Verdict(SUPPORTED, f"recorded: {relation} {pair}", [source])
@@ -867,12 +885,21 @@ def _check_quote(text: str, evidence: EvidenceIndex) -> Optional[Verdict]:
     return None
 
 
+_FOUND = {True: SUPPORTED, False: CONTRADICTED, None: NOT_ENOUGH}
+
+
 def verify_claim(claim: str, evidence: EvidenceIndex) -> Verdict:
     """Decide whether the evidence supports or contradicts a claim."""
     text = _squash(claim).rstrip(".")
     quoted = _check_quote(text, evidence)
     if quoted:
         return quoted
+    text = re.sub(r"\s*(?:-->|->|→)\s*", " -> ", text)
+    found = check_call(text, evidence.calls, evidence.names) or check_readings(
+        text, evidence.names, evidence.logs, evidence.metrics
+    )
+    if found:
+        return Verdict(_FOUND[found[0]], *found[1:])
     pattern = _name_pattern(evidence.names)
     clauses = _split_clauses(text)
     verdicts = []
@@ -896,14 +923,6 @@ def verify_claim(claim: str, evidence: EvidenceIndex) -> Verdict:
 def is_measurement(text: str) -> bool:
     """Whether a line is a metric record this module can read."""
     return bool(_METRIC_LINE.match(text.strip()))
-
-
-def names_in(texts: Iterable[str]) -> set[str]:
-    """Service names mentioned in telemetry lines."""
-    index = EvidenceIndex()
-    for text in texts:
-        index.add_text(text, {})
-    return index.names
 
 
 SAME = "same"

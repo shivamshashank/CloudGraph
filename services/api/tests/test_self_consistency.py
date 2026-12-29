@@ -15,13 +15,12 @@ from app.research.self_consistency import (
 )
 
 SCENARIO = {
-    "id": "scenario-01",
-    "target_entity": "payment-service-pod-7f",
-    "observed_symptoms": [
-        "kubectl describe pod payment-service-pod-7f: Last State: "
-        "Terminated, Reason: OOMKilled, Exit Code: 137"
-    ],
-    "ground_truth_claims": ["Pod payment-service failed due to OOMKilled"],
+    "id": "orca-1",
+    "query": "Users report failing requests on web.",
+    "target_service": "web",
+    "started_at": 1_700_000_300,
+    "investigated_at": 1_700_000_600,
+    "services": ["cart", "web"],
 }
 
 
@@ -51,6 +50,8 @@ def _llm_consensus(summary: str, cause: str) -> dict:
             "severity": "CRITICAL",
             "evidence": [],
             "agents": [],
+            "root_causes": [{"service": "cart", "fault_type": "service_down"}],
+            "propagation": [],
             "generation_source": "llm",
         },
     }
@@ -160,21 +161,13 @@ def test_generate_and_score_requires_at_least_two_samples():
         generate_and_score(SCENARIO, n_samples=1, temperature=0.8)
 
 
-def test_matched_compute_prompt_contains_only_retrieved_evidence():
-    """The single-LLM control must see the same evidence as the agents: what
-    was retrieved, not every symptom, and never the held-out answer key."""
-    scenario = {
-        "target_entity": "payment-service-pod-7f",
-        "observed_symptoms": ["kubectl describe pod: Reason: OOMKilled"],
-        "ground_truth_claims": ["Pod payment-service failed due to OOMKilled"],
-    }
+def test_the_single_llm_sees_the_retrieved_evidence_and_never_the_answer():
+    """The lines the hybrid agents get, and nothing if there are none."""
+    scenario = {**SCENARIO, "answer": "cart was killed"}
     prompt, _ = _build_single_llm_prompt(scenario, retrieval_text="")
-    assert "kubectl describe pod" not in prompt
-    assert "Failed" not in prompt  # the dataset records no pod status
-
+    assert "Evidence:" not in prompt and "cart was killed" not in prompt
     prompt, _ = _build_single_llm_prompt(scenario, retrieval_text="memory rose")
-    assert "memory rose" in prompt
-    assert scenario["ground_truth_claims"][0] not in prompt
+    assert "memory rose" in prompt and "cart was killed" not in prompt
 
 
 def test_opposite_claims_do_not_count_as_recurring():

@@ -41,22 +41,22 @@ def _retriever(client):
 
 def test_scenario_id_is_bound_as_a_parameter(retriever, client):
     """The id must travel as a parameter, never interpolated into the Cypher."""
-    retriever.retrieve("incident-1", scenario_id="rcaeval-03")
+    retriever.retrieve("incident-1", scenario_id="orca-1")
 
-    assert client.params["scenario_id"] == "rcaeval-03"
-    assert "rcaeval-03" not in client.query, "scenario_id must not be interpolated"
+    assert client.params["scenario_id"] == "orca-1"
+    assert "orca-1" not in client.query, "scenario_id must not be interpolated"
 
 
 def test_seed_is_constrained_to_the_scenario(retriever, client):
     """The seed node itself must belong to the scenario."""
-    retriever.retrieve("incident-1", scenario_id="rcaeval-03")
+    retriever.retrieve("incident-1", scenario_id="orca-1")
 
     assert "seed.scenario_id = $scenario_id" in client.query
 
 
 def test_every_path_node_is_constrained_to_the_scenario(retriever, client):
     """A path must not route through another scenario's nodes."""
-    retriever.retrieve("incident-1", scenario_id="rcaeval-03")
+    retriever.retrieve("incident-1", scenario_id="orca-1")
 
     assert "path_node.scenario_id = $scenario_id" in client.query
 
@@ -66,7 +66,7 @@ def test_predicates_are_null_guarded_so_unscoped_traversal_is_unchanged(
 ):
     """``None`` must disable both predicates.
 
-    Experiment 2 discovers nodes from a live cluster; those carry no
+    The live app discovers nodes from a cluster; those carry no
     ``scenario_id``, so an unguarded equality would return nothing.
     """
     retriever.retrieve("incident-1", scenario_id=None)
@@ -84,7 +84,7 @@ def test_unscoped_call_emits_the_same_query_as_a_scoped_one(retriever, client):
     """
     retriever.retrieve("incident-1", scenario_id=None)
     unscoped = client.query
-    retriever.retrieve("incident-1", scenario_id="rcaeval-03")
+    retriever.retrieve("incident-1", scenario_id="orca-1")
 
     assert client.query == unscoped
 

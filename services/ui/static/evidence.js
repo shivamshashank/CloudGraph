@@ -3,6 +3,7 @@
  * Allows comparison of raw keyword search vs. multi-hop hybrid GraphRAG.
  */
 document.addEventListener("DOMContentLoaded", () => {
+  const escapeHtml = window.CloudGraph.escapeHtml;
   const graphragQuery = document.getElementById("graphrag-query");
   const graphragResults = document.getElementById("graphrag-results");
   const btnSearch = document.getElementById("btn-search");
@@ -98,15 +99,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function escapeHtml(value) {
-    return String(value ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
   function renderComparisonCard(result, mode) {
     const evidenceChain =
       Array.isArray(result.evidence_chain) && result.evidence_chain.length > 0
@@ -190,17 +182,17 @@ document.addEventListener("DOMContentLoaded", () => {
       if (data.status === "success") {
         renderRetrieval(data);
       } else {
-        retrievalOutput.innerHTML = `<div class="empty-state"><p class="log-level-error">${data.detail || "Retrieval failed."}</p></div>`;
+        retrievalOutput.innerHTML = `<div class="empty-state"><p class="log-level-error">${escapeHtml(data.detail || "Retrieval failed.")}</p></div>`;
       }
     } catch (err) {
-      retrievalOutput.innerHTML = `<div class="empty-state"><p class="log-level-error">${err.message}</p></div>`;
+      retrievalOutput.innerHTML = `<div class="empty-state"><p class="log-level-error">${escapeHtml(err.message)}</p></div>`;
     }
   }
 
   function renderRetrieval(data) {
     if (!retrievalOutput) return;
     if (!data.results || data.results.length === 0) {
-      retrievalOutput.innerHTML = `<div class="empty-state"><p>${data.summary || "No evidence found."}</p></div>`;
+      retrievalOutput.innerHTML = `<div class="empty-state"><p>${escapeHtml(data.summary || "No evidence found.")}</p></div>`;
       return;
     }
 

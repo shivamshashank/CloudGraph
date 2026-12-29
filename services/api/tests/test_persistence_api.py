@@ -22,7 +22,7 @@ def test_settings_endpoints(monkeypatch):
     mock_records = [
         {
             "provider": "openai",
-            "api_key": "sk-test-key",
+            "has_key": True,
             "model": "gpt-4o-mini",
         }
     ]
@@ -33,7 +33,12 @@ def test_settings_endpoints(monkeypatch):
     response = client.get("/api/v1/settings")
     assert response.status_code == 200
     assert response.json()["status"] == "success"
-    assert "settings" in response.json()
+    assert response.json()["settings"] == {
+        "provider": "openai",
+        "has_key": True,
+        "model": "gpt-4o-mini",
+    }
+    assert "s.api_key as" not in mock_execute.call_args.args[0]
 
     # 2. Test POST settings save
     mock_execute.return_value = [{"id": "llm_settings"}]
@@ -51,6 +56,38 @@ def test_settings_endpoints(monkeypatch):
     response = client.delete("/api/v1/settings")
     assert response.status_code == 200
     assert response.json()["status"] == "success"
+
+
+def test_an_empty_key_keeps_the_saved_one_for_the_same_provider_only(monkeypatch):
+    """A key must never be sent to another provider."""
+    saved = {"provider": "deepseek"}
+    writes = []
+
+    def execute(query, params):
+        writes.append(query)
+        return [{"id": "x"}] if params["provider"] == saved["provider"] else []
+
+    monkeypatch.setattr(neo4j_client, "execute_query", execute)
+    body = {"provider": "deepseek", "model": "m"}
+    assert client.post("/api/v1/settings", json=body).status_code == 200
+    body["provider"] = "openai"
+    response = client.post("/api/v1/settings", json=body)
+    assert response.status_code == 400 and "needs an API key" in response.text
+    assert not any("SET s.provider" in query for query in writes)
+
+
+def test_another_website_cannot_change_anything(monkeypatch):
+    """A page in the visitor's browser could clear the graph before."""
+    execute = MagicMock(return_value=[])
+    monkeypatch.setattr(neo4j_client, "execute_query", execute)
+    other = {"Origin": "https://example.com"}
+    assert client.post("/api/v1/demo/reset", headers=other).status_code == 403
+    assert client.delete("/api/v1/settings", headers=other).status_code == 403
+    execute.assert_not_called()
+    allowed = client.get("/api/v1/settings", headers=other).headers
+    assert "access-control-allow-origin" not in allowed
+    assert client.post("/api/v1/demo/reset").status_code == 200
+    assert "NOT n:Settings" in execute.call_args.args[0]
 
 
 def test_logs_endpoints(monkeypatch):

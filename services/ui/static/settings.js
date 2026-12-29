@@ -16,9 +16,21 @@ document.addEventListener("DOMContentLoaded", () => {
     }, 5000);
   }
 
+  // The server never sends the saved key back, only whether there is one.
+  let keyIsSaved = false;
+  function showKeyState(saved) {
+    keyIsSaved = saved;
+    apiKeyInput.value = "";
+    apiKeyInput.required = !saved;
+    apiKeyInput.placeholder = saved
+      ? "A key is saved. Leave empty to keep it."
+      : "Paste the key of the provider";
+  }
+
   // Both required: Save stays disabled so a blank model can never be stored.
   function updateSaveButtonState() {
-    saveButton.disabled = !apiKeyInput.value.trim() || !modelInput.value.trim();
+    const hasKey = keyIsSaved || apiKeyInput.value.trim();
+    saveButton.disabled = !hasKey || !modelInput.value.trim();
   }
   apiKeyInput.addEventListener("input", updateSaveButtonState);
   modelInput.addEventListener("input", updateSaveButtonState);
@@ -31,7 +43,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (data.status === "success" && data.settings) {
         const settings = data.settings;
         if (settings.provider) providerSelect.value = settings.provider;
-        if (settings.api_key) apiKeyInput.value = settings.api_key;
+        showKeyState(Boolean(settings.has_key));
         if (settings.model) modelInput.value = settings.model;
       }
     } catch (err) {
@@ -51,7 +63,7 @@ document.addEventListener("DOMContentLoaded", () => {
       model: modelInput.value.trim(),
     };
 
-    if (!newSettings.api_key) {
+    if (!newSettings.api_key && !keyIsSaved) {
       showAlert("Please provide an API Key.", true);
       return;
     }
@@ -68,9 +80,10 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       const data = await res.json();
       if (data.status === "success") {
+        showKeyState(true);
         showAlert("LLM settings saved successfully!");
       } else {
-        showAlert("Failed to save LLM settings.", true);
+        showAlert(data.detail || "Failed to save LLM settings.", true);
       }
     } catch (err) {
       console.error("Failed to save settings:", err);
@@ -87,7 +100,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const data = await res.json();
       if (data.status === "success") {
         providerSelect.value = "openai";
-        apiKeyInput.value = "";
+        showKeyState(false);
         modelInput.value = "";
         updateSaveButtonState();
         showAlert("LLM credentials cleared successfully!");

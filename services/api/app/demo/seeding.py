@@ -1,15 +1,22 @@
-"""Helper module for seeding and cleaning benchmark scenario data.
+"""Stores one incident for an experiment run, checks that it is alone, and cleans up.
 
-Covers both Neo4j graph nodes and Qdrant dense-vector documents.
+Every service, the real calls between them and dated evidence go into Neo4j and
+Qdrant, in a collection of their own. The graph:
+
+    (Incident)-[:AFFECTS]->(the service users complained about)
+    (Service)-[:CALLS]->(Service)
+    (Service)-[:GENERATES]->(Log | Metric | Trace)
+
+Nothing here knows the cause of the incident, so nothing can give it away. Only
+facts in the dataset are written.
 """
 
 import logging
 import os
-import re
 import tempfile
 import uuid
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, Optional, Tuple
+from typing import Any, Iterator
 
 from qdrant_client.models import (
     FieldCondition,
@@ -21,253 +28,106 @@ from qdrant_client.models import (
 
 from app.database.neo4j_client import NEO4J_CONNECTION_ERRORS, neo4j_client
 from app.database.qdrant import QDRANT_ERRORS, qdrant_client
-from app.demo.datasets import scenario_incident_time
 from app.dependencies import semantic_store
 from app.services.semantic_store import EvidenceUnavailableError
 
 logger = logging.getLogger(__name__)
 
-# Spacing between seeded log lines. Against the ranker's one-hour half-life,
-# 60s gives a real but not exaggerated recency spread.
-LOG_INTERVAL_SECONDS = 60
+# Evidence kind -> node label. A "call" sums up the traced calls of one link.
+LABELS = {"log": "Log", "metric": "Metric", "call": "Trace"}
 
-# Prometheus-style names for the metric keys RCAEval emits, used only to label
-# the seeded node. The value and text always come from the scenario's telemetry.
-METRIC_NAMES = {
-    "cpu": "container_cpu_usage_seconds_total",
-    "mem": "container_memory_usage_bytes",
-    "diskio": "container_fs_io_time_seconds_total",
-    "socket": "container_network_tcp_usage_total",
-    "error": "request_errors_total",
-    "workload": "request_rate_per_second",
-    "latency-50": "request_duration_seconds_p50",
-    "latency-90": "request_duration_seconds_p90",
-}
-
-_METRIC_LINE = re.compile(
-    r"^metric\s+(?P<svc>[\w.-]+?)_(?P<key>cpu|mem|diskio|socket|error|workload"
-    r"|latency-50|latency-90):\s*mean\s+(?P<before>[-\d.e+]+)\s+in the \d+min"
-    r"\s+before\s+\d+,\s*(?P<after>[-\d.e+]+)\s+in the \d+min after",
-    re.IGNORECASE,
-)
-
-
-def _observed_target_metric(
-    target_service: str, symptoms: list[str]
-) -> Optional[Tuple[str, float, str]]:
-    """Pick the target service's most-changed metric from its own telemetry.
-
-    Returns (key, value_after, original_symptom_line) or None. Selection is by
-    largest relative change, which is a property of the *observation*, not of
-    the injected-fault label -- so it introduces no ground-truth leakage beyond
-    what the symptom list already contains.
-    """
-    best_change = -1.0
-    best: Optional[Tuple[str, float, str]] = None
-    for line in symptoms:
-        m = _METRIC_LINE.match(line.strip())
-        if not m or m.group("svc") != target_service:
-            continue
-        try:
-            before = float(m.group("before"))
-            after = float(m.group("after"))
-        except ValueError:
-            continue
-        if before == 0:
-            continue
-        change = abs(after / before - 1.0)
-        if change > best_change:
-            best_change = change
-            best = (m.group("key"), after, line.strip())
-    return best
+_SERVICES = """
+UNWIND $names AS name
+MERGE (s:Service {name: name, scenario_id: $scenario_id})
+SET s.id = name, s.is_benchmark = true
+"""
+_CALLS = """
+UNWIND $calls AS call
+MATCH (caller:Service {name: call.caller, scenario_id: $scenario_id})
+MATCH (callee:Service {name: call.callee, scenario_id: $scenario_id})
+MERGE (caller)-[link:CALLS]->(callee)
+SET link.requests_before = call.requests_before,
+    link.requests_after = call.requests_after,
+    link.is_benchmark = true
+"""
+_INCIDENT = """
+MATCH (s:Service {name: $service, scenario_id: $scenario_id})
+MERGE (i:Incident {id: $incident_id, scenario_id: $scenario_id})
+SET i.title = $symptom, i.timestamp = $time, i.is_benchmark = true
+MERGE (i)-[link:AFFECTS]->(s)
+SET link.is_benchmark = true
+"""
+_EVIDENCE = """
+UNWIND $items AS item
+MATCH (s:Service {{name: item.service, scenario_id: $scenario_id}})
+MERGE (e:{label} {{id: item.id, scenario_id: $scenario_id}})
+SET e.message = item.text, e.timestamp = item.timestamp, e.is_benchmark = true,
+    e.change = item.change, e.callee = item.callee
+MERGE (s)-[link:GENERATES]->(e)
+SET link.is_benchmark = true
+"""
 
 
-# Seeding one scenario writes Pod, Service, Log and Metric records that must
-# share the same ids and timestamps, so the locals are the shared state of a
-# single transaction rather than separable steps.
-def seed_scenario_data(scenario: Dict[str, Any]) -> None:
-    # pylint: disable=too-many-locals
-    """Seed Neo4j graph nodes and Qdrant semantic vectors for a benchmark
-    scenario.
+def _evidence_items(scenario: dict[str, Any]) -> list[dict[str, Any]]:
+    """Evidence with the ids shared by the graph and the vector store."""
+    return [
+        {**item, "id": f"{scenario['id']}-{number}"}
+        for number, item in enumerate(scenario["evidence"])
+    ]
 
-    Seeds `observed_symptoms` (raw, low-level telemetry text) as the
-    evidence an investigation would actually retrieve — never
-    `ground_truth_claims`, which is the held-out answer key used only for
-    scoring extracted claims after the fact. Conflating the two is a
-    data-leakage bug: see `rcaeval_dataset.py`'s module docstring.
 
-    Only facts present in the dataset are written. RCAEval records no pod
-    status, deployment, host node, commit or log level, so none is seeded:
-    agents quoted the invented ones back as causes ("Pod Failed", "Deployment
-    Degraded", a commit rollback) and scoring then found them "supported".
-
-    In strict mode (see evaluation_store) a seeding failure raises.
-    """
-    scenario_id = scenario["id"]
-    target_service = scenario["target_service"]
-    target_entity = scenario["target_entity"]
-    symptoms = scenario["observed_symptoms"]
-    incident_time = scenario_incident_time(scenario)
-
-    # The seeded Metric is derived from the scenario's OWN observed telemetry,
-    # never from a hardcoded template and never from the ground-truth label.
-    #
-    # Two defects motivated this. (1) The previous branch read
-    # `injected_fault`/`fault`, keys the RCAEval dataset does not carry -- it
-    # stores `root_cause` -- so `fault` was always "" and a large fraction of
-    # scenarios, including every network_delay and packet_loss case, were seeded
-    # with a fabricated "container CPU usage seconds total is 95 percent". That
-    # string ranked #1 in hybrid retrieval and drove a wrong CPU diagnosis on
-    # rcaeval-04. (2) A symptom heuristic (`any("mem" in s ...)`) decided the
-    # branch for the rest, which is arbitrary: every fault family emits both cpu
-    # and mem symptoms, so a CPU-fault scenario could be given a memory metric.
-    #
-    # Reading `root_cause` and templating per family would fix (1) but introduce
-    # ground-truth leakage -- seeding "network latency is 5.0s" on a delay fault
-    # hands the model the answer, the same P0 defect that invalidated the
-    # original hand-authored benchmark. Deriving from observed telemetry avoids
-    # both: the value is real, and it reveals nothing the 26 symptoms already
-    # given to the agents do not.
-    observed = _observed_target_metric(target_service, symptoms)
-    if observed is not None:
-        metric_key, metric_value, metric_text = observed
-        metric_name = METRIC_NAMES.get(
-            metric_key, f"service_{metric_key.replace('-', '_')}"
+def _seed_graph(scenario: dict[str, Any], items: list[dict[str, Any]]) -> None:
+    scope = {"scenario_id": scenario["id"]}
+    neo4j_client.execute_query(_SERVICES, {**scope, "names": scenario["services"]})
+    neo4j_client.execute_query(_CALLS, {**scope, "calls": scenario["calls"]})
+    neo4j_client.execute_query(
+        _INCIDENT,
+        {
+            **scope,
+            "service": scenario["target_service"],
+            "incident_id": f"{scenario['id']}-incident",
+            "symptom": scenario["query"],
+            "time": scenario["investigated_at"],
+        },
+    )
+    for kind, label in LABELS.items():
+        neo4j_client.execute_query(
+            _EVIDENCE.format(label=label),
+            {**scope, "items": [item for item in items if item["kind"] == kind]},
         )
-    else:
-        # No parsable metric line for the target service. Seed nothing rather
-        # than invent a value; a missing node is honest, a fabricated one is not.
-        metric_name = metric_value = metric_text = None
 
-    # 1. Seed Neo4j properties
-    if semantic_store.strict:
-        _require_graph()
-    if neo4j_client.driver:
-        try:
-            neo4j_client.execute_query(
-                """
-                MERGE (p:Pod {name: $pod_name, scenario_id: $scenario_id})
-                SET p.is_benchmark = true,
-                    p.id = $pod_name
-                MERGE (s:Service {name: $svc_name, scenario_id: $scenario_id})
-                SET s.is_benchmark = true,
-                    s.id = $svc_name
-                MERGE (p)-[:BELONGS_TO {is_benchmark: true}]->(s)
-                """,
-                {
-                    "pod_name": target_entity,
-                    "svc_name": target_service,
-                    "scenario_id": scenario_id,
-                },
-            )
 
-            # Logs come from observed symptoms, not ground truth (see module
-            # docstring). Timestamps step back: identical ones make the ranker's
-            # recency term constant and skew a retrieval ablation.
-            for idx, symptom in enumerate(symptoms):
-                age = (len(symptoms) - 1 - idx) * LOG_INTERVAL_SECONDS
-                neo4j_client.execute_query(
-                    """
-                    MATCH (p:Pod {name: $pod_name, scenario_id: $scenario_id})
-                    CREATE (l:Log {
-                        id: $log_id,
-                        message: $message,
-                        timestamp: $timestamp,
-                        is_benchmark: true,
-                        scenario_id: $scenario_id
-                    })
-                    CREATE (p)-[:GENERATES {is_benchmark: true}]->(l)
-                    """,
-                    {
-                        "pod_name": target_entity,
-                        "log_id": f"log-{scenario_id}-{idx}",
-                        "message": symptom,
-                        "timestamp": incident_time - age,
-                        "scenario_id": scenario_id,
-                    },
-                )
+def seed_incident(scenario: dict[str, Any]) -> None:
+    """Store one incident in Neo4j and Qdrant.
 
-            # Create Metric linked to Pod — skipped when the scenario has no
-            # parsable target-service metric line (see _observed_target_metric).
-            if metric_name is not None:
-                neo4j_client.execute_query(
-                    """
-                MATCH (p:Pod {name: $pod_name, scenario_id: $scenario_id})
-                CREATE (m:Metric {
-                    id: $metric_id,
-                    name: $metric_name,
-                    value: $metric_value,
-                    timestamp: $timestamp,
-                    is_benchmark: true,
-                    scenario_id: $scenario_id
-                })
-                CREATE (p)-[:GENERATES {is_benchmark: true}]->(m)
-                """,
-                    {
-                        "pod_name": target_entity,
-                        "metric_id": f"metric-{scenario_id}",
-                        "metric_name": metric_name,
-                        "metric_value": metric_value,
-                        "timestamp": incident_time,
-                        "scenario_id": scenario_id,
-                    },
-                )
-            logger.info("Successfully seeded Neo4j for scenario %s", scenario_id)
-        except NEO4J_CONNECTION_ERRORS as exc:
-            if semantic_store.strict:
-                raise EvidenceUnavailableError(
-                    f"could not seed the graph for {scenario_id}: {exc}"
-                ) from exc
-            logger.error("Failed to seed Neo4j for scenario %s: %s", scenario_id, exc)
-
-    # 2. Seed Qdrant Vector Store and local fallback cache
+    Both hold the same evidence under the same ids, so retrieval methods differ
+    only in what they pick. In strict mode (see evaluation_store) any failure
+    raises.
+    """
+    items = _evidence_items(scenario)
     try:
-        # Index logs from observed symptoms, not ground truth (module docstring).
-        for idx, symptom in enumerate(symptoms):
-            age = (len(symptoms) - 1 - idx) * LOG_INTERVAL_SECONDS
-            semantic_store.index_document(
-                doc_id=f"log-{scenario_id}-{idx}",
-                text=symptom,
-                metadata={
-                    "is_benchmark": True,
-                    "scenario_id": scenario_id,
-                    "label": "Log",
-                    "name": target_entity,
-                    "pod_name": target_entity,
-                    "timestamp": incident_time - age,
-                },
-            )
-
-        # Index Metric — skipped when the scenario has no parsable target-service
-        # metric line, AND when its text is already indexed as a symptom.
-        #
-        # The second guard exists because metric_text is now DERIVED from the
-        # symptom list rather than templated, so it is byte-identical to one of
-        # the Log documents indexed above. Indexing both put the same sentence in
-        # the corpus twice and hybrid retrieval duly returned it twice: in
-        # rcaeval-04 the top-5 held items [1] and [3] as the same document,
-        # spending 20% of the ranked window on a duplicate. The Neo4j Metric node
-        # is still created either way, so graph structure is unaffected.
-        if metric_text is not None and metric_text not in set(symptoms):
-            semantic_store.index_document(
-                doc_id=f"metric-{scenario_id}",
-                text=metric_text,
-                metadata={
-                    "is_benchmark": True,
-                    "scenario_id": scenario_id,
-                    "label": "Metric",
-                    "name": metric_name,
-                    "pod_name": target_entity,
-                    "timestamp": incident_time,
-                },
-            )
-        logger.info(
-            "Successfully indexed vector documents for scenario %s", scenario_id
-        )
-    except (RuntimeError, OSError, ValueError) as exc:
+        _seed_graph(scenario, items)
+    except NEO4J_CONNECTION_ERRORS as exc:
         if semantic_store.strict:
-            raise
-        logger.error("Failed to seed Qdrant for scenario %s: %s", scenario_id, exc)
+            raise EvidenceUnavailableError(
+                f"could not seed the graph for {scenario['id']}: {exc}"
+            ) from exc
+        logger.error("Failed to seed Neo4j for %s: %s", scenario["id"], exc)
+    for item in items:
+        semantic_store.index_document(
+            doc_id=item["id"],
+            text=item["text"],
+            metadata={
+                "is_benchmark": True,
+                "scenario_id": scenario["id"],
+                "label": LABELS[item["kind"]],
+                "name": item["service"],
+                "timestamp": item["timestamp"],
+                "change": item["change"],
+            },
+            save=False,
+        )
+    semantic_store.persist()
 
 
 def teardown_benchmark_data() -> None:
